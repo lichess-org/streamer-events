@@ -5,13 +5,11 @@ import { EventSink } from './src/events.ts';
 import { startServer, type Route } from './src/server.ts';
 import { loadConfig, type Config } from './src/config.ts';
 import { splitChannels } from './src/channels.ts';
-import { errFields, rootLog, setLogLevel } from './src/log.ts';
-import { defaultConfigPath } from './src/util.ts';
+import { errFields, rootLog } from './src/log.ts';
 
-// usage: bun index.ts [config.json]   (default: $STREAMER_EVENTS_CONFIG, else config.json)
-// The channel list is read from channels.json (or `channelsFile` in the config).
-// Env vars override the config file: YOUTUBE_API_KEY, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET,
-// PUBLIC_URL, WEBSUB_SECRET, PORT, CHANNELS_FILE, LOG_LEVEL.
+// usage: bun index.ts
+// Configured by environment variables only (Bun also loads .env): see .env.example and src/config.ts.
+// The channel list is CHANNELS (inline JSON), else the file CHANNELS_FILE (default channels.json).
 const log = rootLog.child({ component: 'main' });
 
 process.on('unhandledRejection', e => log.error('unhandled promise rejection', errFields(e)));
@@ -20,43 +18,37 @@ process.on('uncaughtException', e => {
   process.exit(1);
 });
 
-const configPath = process.argv[2] ?? defaultConfigPath();
 let cfg: Config;
 try {
-  cfg = await loadConfig(configPath);
+  cfg = await loadConfig();
 } catch (e) {
-  log.error('could not read config; copy config.example.json to config.json and channels.example.json to channels.json, and fill them in', {
-    file: configPath,
-    ...errFields(e),
-  });
+  log.error('could not load config; copy .env.example to .env and fill it in', errFields(e));
   process.exit(1);
 }
-
-if (!process.env.LOG_LEVEL) setLogLevel(cfg.logLevel);
 
 const lists = splitChannels(cfg.channels);
 const hasYouTube = lists.youtube.length > 0;
 const hasTwitch = lists.twitch.length > 0;
 
 const missing = [
-  !cfg.channels.length && `channels (${cfg.channelsFile} is empty)`,
-  cfg.channels.length && !hasYouTube && !hasTwitch && `valid channels (none in ${cfg.channelsFile}; run validate)`,
-  hasYouTube && !cfg.apiKey && 'apiKey (or YOUTUBE_API_KEY), for the YouTube channels',
-  hasTwitch && !cfg.twitchClientId && 'twitchClientId (or TWITCH_CLIENT_ID), for the Twitch channels',
-  hasTwitch && !cfg.twitchClientSecret && 'twitchClientSecret (or TWITCH_CLIENT_SECRET), for the Twitch channels',
-  !cfg.publicUrl && 'publicUrl (or PUBLIC_URL)',
+  !cfg.channels.length && `channels (${cfg.channelsSource} is empty)`,
+  cfg.channels.length && !hasYouTube && !hasTwitch && `valid channels (none in ${cfg.channelsSource}; run validate)`,
+  hasYouTube && !cfg.apiKey && 'YOUTUBE_API_KEY, for the YouTube channels',
+  hasTwitch && !cfg.twitchClientId && 'TWITCH_CLIENT_ID, for the Twitch channels',
+  hasTwitch && !cfg.twitchClientSecret && 'TWITCH_CLIENT_SECRET, for the Twitch channels',
+  !cfg.publicUrl && 'PUBLIC_URL',
 ].filter(Boolean);
 if (missing.length) {
-  log.error('missing required config', { file: configPath, missing });
+  log.error('missing required config', { missing });
   process.exit(1);
 }
 if (!cfg.publicUrl.startsWith('https://'))
-  log.warn('publicUrl is not https; pushes and their signatures will travel in plain text', { public_url: cfg.publicUrl });
+  log.warn('PUBLIC_URL is not https; pushes and their signatures will travel in plain text', { public_url: cfg.publicUrl });
 
 const sink = new EventSink(cfg);
 for (const s of lists.skipped) log.warn('skipping invalid channel entry', s);
 log.info('starting', {
-  channels_file: cfg.channelsFile,
+  channels_source: cfg.channelsSource,
   youtube_entries: lists.youtube.length,
   twitch_entries: lists.twitch.length,
   skipped_entries: lists.skipped.length,
@@ -73,7 +65,7 @@ try {
     if (u.protocol !== 'https:' || (u.port && u.port !== '443'))
       throw new Error(`Twitch requires an https callback on port 443; got ${twitch.callback}`);
     if (youtube && twitch.path === youtube.path)
-      throw new Error(`publicUrl and the Twitch callback both use the path ${twitch.path}; give them different paths`);
+      throw new Error(`PUBLIC_URL and the Twitch callback both use the path ${twitch.path}; give them different paths`);
   }
 
   await youtube?.init();

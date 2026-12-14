@@ -96,7 +96,7 @@ export class TwitchMonitor {
         live: Object.keys(this.state.live).length,
       });
     this.secret = this.cfg.twitchSecret ?? this.state.secret ?? randomBytes(24).toString('hex');
-    if (this.secret.length < 10 || this.secret.length > 100) throw new Error('twitchSecret must be 10–100 characters');
+    if (this.secret.length < 10 || this.secret.length > 100) throw new Error('TWITCH_SECRET must be 10–100 characters');
     if (!this.cfg.twitchSecret && !this.state.secret) log.info('generated a new EventSub signing secret');
     this.state.secret = this.secret;
 
@@ -484,7 +484,7 @@ export class TwitchMonitor {
   }
 }
 
-/** The EventSub callback URL: twitchPublicUrl, or /eventsub on publicUrl's host. */
+/** The EventSub callback URL: TWITCH_PUBLIC_URL, or /eventsub on PUBLIC_URL's host. */
 export function twitchCallback(cfg: Pick<Config, 'publicUrl' | 'twitchPublicUrl'>): string {
   return cfg.twitchPublicUrl || new URL('/eventsub', cfg.publicUrl).toString();
 }

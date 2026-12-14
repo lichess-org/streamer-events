@@ -135,7 +135,7 @@ export class YouTubeMonitor {
     this.state.secret = this.secret;
     if (this.state.callback && this.state.callback !== this.cfg.publicUrl && Object.keys(this.state.subs).length) {
       // the hub would keep pushing to the old URL until each lease ran out (days)
-      subLog.info('publicUrl changed; resubscribing every channel', { previous: this.state.callback, current: this.cfg.publicUrl });
+      subLog.info('PUBLIC_URL changed; resubscribing every channel', { previous: this.state.callback, current: this.cfg.publicUrl });
       this.state.subs = {};
     }
     this.state.callback = this.cfg.publicUrl;

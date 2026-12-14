@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-// Checks every entry in the channel list (channels.json) against the YouTube Data API and the
+// Checks every entry in the channel list (CHANNELS or channels.json) against the YouTube Data API and the
 // Twitch API, and prints a report.
 //
-// usage: bun validate.ts [config.json] [--json] [--verbose]   (default: $STREAMER_EVENTS_CONFIG, else config.json)
+// usage: bun validate.ts [--json] [--verbose]   (reads the same env vars as the monitor)
 //   --json     machine-readable report on stdout
 //   --verbose  also list the valid channels
 //
@@ -11,7 +11,7 @@
 import { ApiError, YouTubeApi, type ChannelInfo } from './src/youtube-api.ts';
 import { loadConfig } from './src/config.ts';
 import { describeEntry, parseConfigEntry } from './src/channels.ts';
-import { defaultConfigPath, mapConcurrent } from './src/util.ts';
+import { mapConcurrent } from './src/util.ts';
 import { setLogLevel } from './src/log.ts';
 import { TwitchApi, TwitchApiError } from './src/twitch-api.ts';
 
@@ -70,7 +70,6 @@ interface Result {
 const args = process.argv.slice(2);
 const json = args.includes('--json');
 const verbose = args.includes('--verbose');
-const configPath = args.find(a => !a.startsWith('--')) ?? defaultConfigPath();
 if (!process.env.LOG_LEVEL) setLogLevel('error'); // keep API warnings out of the report
 
 const useColor = !json && process.stdout.isTTY && !process.env.NO_COLOR;
@@ -87,13 +86,11 @@ function fatal(msg: string): never {
 
 let cfg;
 try {
-  cfg = await loadConfig(configPath);
+  cfg = await loadConfig();
 } catch (e) {
-  const msg = (e as Error).message;
-  // loadConfig's own errors already name the file; JSON parse errors don't
-  fatal(msg.includes(configPath) || msg.startsWith('channel list') ? msg : `could not read ${configPath}: ${msg}`);
+  fatal((e as Error).message);
 }
-if (!cfg.channels.length) fatal(`no channels listed in ${cfg.channelsFile}`);
+if (!cfg.channels.length) fatal(`no channels listed in ${cfg.channelsSource}`);
 const api = new YouTubeApi(cfg.apiKey);
 const entries: unknown[] = cfg.channels;
 const results: Result[] = entries.map((raw, i) => ({ index: i + 1, input: describeEntry(raw), status: 'ok' }));
@@ -148,7 +145,7 @@ for (const [i, raw] of entries.entries()) {
 // entries for a platform without credentials can't be checked
 if (!cfg.apiKey)
   for (const r of [...idLookups.values(), ...handleLookups.values()].flat())
-    flag(r, 'not_checked', 'no YouTube API key (set apiKey in the config or YOUTUBE_API_KEY)');
+    flag(r, 'not_checked', 'no YouTube API key (set YOUTUBE_API_KEY)');
 if (!cfg.twitchClientId || !cfg.twitchClientSecret)
   for (const r of [...twitchIdLookups.values(), ...twitchLoginLookups.values()].flat())
     flag(r, 'not_checked', 'no Twitch credentials (set twitchClientId and twitchClientSecret, or TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET)');
@@ -278,8 +275,7 @@ const byProblem: Partial<Record<ProblemCode, number>> = {};
 for (const r of results) if (r.problem) byProblem[r.problem] = (byProblem[r.problem] ?? 0) + 1;
 
 const summary = {
-  config: configPath,
-  channels_file: cfg.channelsFile,
+  channels_source: cfg.channelsSource,
   entries: results.length,
   youtube_entries: results.filter(r => r.platform === 'youtube').length,
   twitch_entries: results.filter(r => r.platform === 'twitch').length,
@@ -304,7 +300,7 @@ const line = (s = '') => out.push(s);
 const row = (label: string, value: string | number) => line(`  ${label.padEnd(20)}${value}`);
 
 line(bold('Channel validation'));
-line(dim(`channels: ${cfg.channelsFile}`));
+line(dim(`channels: ${cfg.channelsSource}`));
 line();
 line(bold('Summary'));
 row('entries checked', `${results.length} (${summary.youtube_entries} YouTube, ${summary.twitch_entries} Twitch)`);

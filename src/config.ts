@@ -1,12 +1,11 @@
 import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
 import type { ChannelConfig } from './channels.ts';
 
 export interface Config {
-  /** channels to watch, loaded from `channelsFile`: { lichess: username, channel: UC… id / @handle / URL, type: "youtube" } */
+  /** channels to watch: { lichess: username, channel: UC… id / @handle / URL / Twitch id, type } */
   channels: ChannelConfig[];
-  /** JSON file with the channel list; relative paths are relative to the config file */
-  channelsFile: string;
+  /** where the channel list came from: "CHANNELS" or the file it was read from */
+  channelsSource: string;
   /** YouTube Data API v3 key */
   apiKey: string;
   /** public HTTPS URL that reaches this process's server; the hub POSTs notifications here */
@@ -34,8 +33,6 @@ export interface Config {
   stateFile: string;
   /** POST each event as JSON to this URL */
   webhook?: string;
-  /** debug | info | warn | error (LOG_LEVEL env var wins) */
-  logLevel?: string;
   /** seconds between `stats` log lines; 0 disables */
   statsInterval: number;
 
@@ -51,63 +48,110 @@ export interface Config {
   twitchSyncInterval: number;
 }
 
-export const defaults: Omit<Config, 'channels' | 'apiKey' | 'publicUrl'> = {
-  channelsFile: 'channels.json',
-  port: 8080,
-  leaseSeconds: 432000,
-  upcomingFastInterval: 10,
-  upcomingFastWindow: 600,
-  upcomingSlowInterval: 1800,
-  liveCheckInterval: 120,
-  startupSweep: true,
-  logUploads: true,
-  eventFile: 'events.jsonl',
-  stateFile: 'state.json',
-  statsInterval: 60,
-  twitchStateFile: 'twitch-state.json',
-  twitchSyncInterval: 300,
-};
+type Env = Record<string, string | undefined>;
+
+/** Every environment variable the monitor reads, with its default ("" = none). LOG_LEVEL and LOG_FORMAT are read by log.ts. */
+export const envVars = {
+  CHANNELS: '',
+  CHANNELS_FILE: 'channels.json',
+  YOUTUBE_API_KEY: '',
+  TWITCH_CLIENT_ID: '',
+  TWITCH_CLIENT_SECRET: '',
+  PUBLIC_URL: '',
+  TWITCH_PUBLIC_URL: '',
+  WEBSUB_SECRET: '',
+  TWITCH_SECRET: '',
+  PORT: '8080',
+  LEASE_SECONDS: '432000',
+  UPCOMING_FAST_INTERVAL: '10',
+  UPCOMING_FAST_WINDOW: '600',
+  UPCOMING_SLOW_INTERVAL: '1800',
+  LIVE_CHECK_INTERVAL: '120',
+  STARTUP_SWEEP: 'true',
+  LOG_UPLOADS: 'true',
+  EVENT_FILE: 'events.jsonl',
+  STATE_FILE: 'state.json',
+  TWITCH_STATE_FILE: 'twitch-state.json',
+  TWITCH_SYNC_INTERVAL: '300',
+  STATS_INTERVAL: '60',
+  WEBHOOK: '',
+} as const;
+type Var = keyof typeof envVars;
 
 /**
- * Reads the config file and the channel list, and applies defaults and env overrides
- * (YOUTUBE_API_KEY, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, PUBLIC_URL, WEBSUB_SECRET, PORT, CHANNELS_FILE). Does not check required fields.
+ * Builds the config from environment variables (see `envVars` for names and defaults; Bun also
+ * loads a `.env` file from the working directory). Does not check required fields.
  *
- * The channel list is a separate JSON file (`channelsFile`, default channels.json, relative to
- * the config file) holding an array of { lichess, channel, type } entries.
+ * The channel list is a JSON array of { lichess, channel, type } entries, given inline in CHANNELS
+ * or read from CHANNELS_FILE (default channels.json) when CHANNELS is unset.
  */
-export async function loadConfig(path: string): Promise<Config> {
-  const fileCfg: Partial<Config> = JSON.parse(await readFile(path, 'utf8'));
-  const env = process.env;
-  const channelsFile = env.CHANNELS_FILE ?? resolve(dirname(path), fileCfg.channelsFile ?? defaults.channelsFile);
-  return {
-    ...defaults,
-    ...fileCfg,
-    channelsFile,
-    channels: await loadChannels(channelsFile),
-    apiKey: env.YOUTUBE_API_KEY ?? fileCfg.apiKey ?? '',
-    twitchClientId: env.TWITCH_CLIENT_ID ?? fileCfg.twitchClientId,
-    twitchClientSecret: env.TWITCH_CLIENT_SECRET ?? fileCfg.twitchClientSecret,
-    publicUrl: env.PUBLIC_URL ?? fileCfg.publicUrl ?? '',
-    ...(env.WEBSUB_SECRET && { secret: env.WEBSUB_SECRET }),
-    ...(env.PORT && { port: Number(env.PORT) }),
+export async function loadConfig(env: Env = process.env): Promise<Config> {
+  const errors: string[] = [];
+  const str = (name: Var): string => env[name]?.trim() || envVars[name];
+  const opt = (name: Var): string | undefined => str(name) || undefined;
+  const int = (name: Var): number => {
+    const v = str(name);
+    const n = Number(v);
+    if (!/^\d+$/.test(v) || !Number.isSafeInteger(n)) errors.push(`${name} must be a whole number of 0 or more, got ${JSON.stringify(v)}`);
+    return n;
   };
+  const bool = (name: Var): boolean => {
+    const v = str(name).toLowerCase();
+    if (['true', '1', 'yes', 'on'].includes(v)) return true;
+    if (['false', '0', 'no', 'off'].includes(v)) return false;
+    errors.push(`${name} must be true or false, got ${JSON.stringify(v)}`);
+    return false;
+  };
+
+  const cfg: Omit<Config, 'channels' | 'channelsSource'> = {
+    apiKey: str('YOUTUBE_API_KEY'),
+    twitchClientId: opt('TWITCH_CLIENT_ID'),
+    twitchClientSecret: opt('TWITCH_CLIENT_SECRET'),
+    publicUrl: str('PUBLIC_URL'),
+    twitchPublicUrl: opt('TWITCH_PUBLIC_URL'),
+    secret: opt('WEBSUB_SECRET'),
+    twitchSecret: opt('TWITCH_SECRET'),
+    port: int('PORT'),
+    leaseSeconds: int('LEASE_SECONDS'),
+    upcomingFastInterval: int('UPCOMING_FAST_INTERVAL'),
+    upcomingFastWindow: int('UPCOMING_FAST_WINDOW'),
+    upcomingSlowInterval: int('UPCOMING_SLOW_INTERVAL'),
+    liveCheckInterval: int('LIVE_CHECK_INTERVAL'),
+    startupSweep: bool('STARTUP_SWEEP'),
+    logUploads: bool('LOG_UPLOADS'),
+    // EVENT_FILE="" disables the event file, so an explicit empty value is kept
+    eventFile: env.EVENT_FILE !== undefined ? env.EVENT_FILE.trim() : envVars.EVENT_FILE,
+    stateFile: str('STATE_FILE'),
+    twitchStateFile: str('TWITCH_STATE_FILE'),
+    twitchSyncInterval: int('TWITCH_SYNC_INTERVAL'),
+    statsInterval: int('STATS_INTERVAL'),
+    webhook: opt('WEBHOOK'),
+  };
+  if (errors.length) throw new Error(`invalid environment: ${errors.join('; ')}`);
+
+  const inline = env.CHANNELS?.trim();
+  const channelsSource = inline ? 'CHANNELS' : str('CHANNELS_FILE');
+  const channels = parseChannels(inline || (await readChannelsFile(channelsSource)), channelsSource);
+  return { ...cfg, channels, channelsSource };
 }
 
-async function loadChannels(file: string): Promise<Config['channels']> {
-  let text: string;
+async function readChannelsFile(file: string): Promise<string> {
   try {
-    text = await readFile(file, 'utf8');
+    return await readFile(file, 'utf8');
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT')
-      throw new Error(`channel list ${file} not found; copy channels.example.json to channels.json and fill it in`);
+      throw new Error(`channel list ${file} not found; set CHANNELS, or copy channels.example.json to channels.json and fill it in`);
     throw e;
   }
+}
+
+function parseChannels(text: string, source: string): ChannelConfig[] {
   let list: unknown;
   try {
     list = JSON.parse(text);
   } catch (e) {
-    throw new Error(`channel list ${file} is not valid JSON: ${(e as Error).message}`);
+    throw new Error(`channel list ${source} is not valid JSON: ${(e as Error).message}`);
   }
-  if (!Array.isArray(list)) throw new Error(`channel list ${file} must be a JSON array of { "lichess", "channel", "type" } entries`);
+  if (!Array.isArray(list)) throw new Error(`channel list ${source} must be a JSON array of { "lichess", "channel", "type" } entries`);
   return list;
 }

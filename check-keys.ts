@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Checks that the configured credentials work: the YouTube API key and the Twitch client id/secret.
 //
-// usage: bun check-keys.ts [config.json] [--json]   (default: $STREAMER_EVENTS_CONFIG, else config.json)
+// usage: bun check-keys.ts [--json]   (reads the same env vars as the monitor)
 //   --json  machine-readable result on stdout
 //
 // Costs 1 YouTube quota unit (one videos.list call). For Twitch it requests an app access token,
@@ -15,7 +15,6 @@ import { splitChannels } from './src/channels.ts';
 import { setLogLevel } from './src/log.ts';
 import { ApiError, YouTubeApi } from './src/youtube-api.ts';
 import { TwitchApi, TwitchApiError } from './src/twitch-api.ts';
-import { defaultConfigPath } from './src/util.ts';
 
 type Status = 'ok' | 'quota_exceeded' | 'missing' | 'invalid' | 'api_error' | 'unreachable';
 
@@ -30,7 +29,6 @@ interface Result {
 
 const args = process.argv.slice(2);
 const json = args.includes('--json');
-const configPath = args.find(a => !a.startsWith('--')) ?? defaultConfigPath();
 if (!process.env.LOG_LEVEL) setLogLevel('error'); // keep the API clients' warnings out of the report
 
 const useColor = !json && process.stdout.isTTY && !process.env.NO_COLOR;
@@ -39,11 +37,11 @@ const red = c('31'), yellow = c('33'), green = c('32'), dim = c('90'), bold = c(
 
 let cfg: Config;
 try {
-  cfg = await loadConfig(configPath);
+  cfg = await loadConfig();
 } catch (e) {
   const msg = (e as Error).message;
   if (json) console.log(JSON.stringify({ ok: false, fatal: msg }, null, 2));
-  else console.error(`${red('error:')} ${msg.includes(configPath) || msg.startsWith('channel list') ? msg : `could not read ${configPath}: ${msg}`}`);
+  else console.error(`${red('error:')} ${msg}`);
   process.exit(2);
 }
 
@@ -55,9 +53,9 @@ const results = await Promise.all(checks);
 const ok = results.length > 0 && results.every(r => r.ok);
 
 if (json) {
-  console.log(JSON.stringify({ ok, config: configPath, results }, null, 2));
+  console.log(JSON.stringify({ ok, results }, null, 2));
 } else {
-  const out = [bold('Credential check'), dim(`config: ${configPath}`), ''];
+  const out = [bold('Credential check'), ''];
   if (!results.length) out.push(red('No credentials and no channels configured, so there is nothing to check.'));
   for (const r of results) {
     const mark = r.status === 'ok' ? green('✓') : r.ok ? yellow('!') : red('✗');
@@ -93,7 +91,7 @@ async function checkYouTube(): Promise<Result> {
 
 async function checkTwitch(): Promise<Result> {
   const platform = 'twitch';
-  const missing = [!cfg.twitchClientId && 'twitchClientId (or TWITCH_CLIENT_ID)', !cfg.twitchClientSecret && 'twitchClientSecret (or TWITCH_CLIENT_SECRET)'].filter(Boolean);
+  const missing = [!cfg.twitchClientId && 'TWITCH_CLIENT_ID', !cfg.twitchClientSecret && 'TWITCH_CLIENT_SECRET'].filter(Boolean);
   if (missing.length) return { platform, status: 'missing', ok: false, detail: `not set: ${missing.join(', ')}` };
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);

@@ -20,8 +20,3 @@ export async function mapConcurrent<T>(items: T[], limit: number, fn: (item: T, 
     }),
   );
 }
-
-/** Config path when none is given on the command line: $STREAMER_EVENTS_CONFIG (set in the image), else config.json. */
-export function defaultConfigPath(): string {
-  return process.env.STREAMER_EVENTS_CONFIG || 'config.json';
-}
