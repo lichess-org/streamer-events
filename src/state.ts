@@ -29,7 +29,15 @@ export class StateFile<T extends object> {
     }
   }
 
-  async save() {
+  /** Writes the file now. Saves run one at a time, since overlapping ones would share the .tmp file. */
+  save(): Promise<void> {
+    this.saving = this.saving.then(() => this.write());
+    return this.saving;
+  }
+
+  private saving = Promise.resolve();
+
+  private async write() {
     this.dirty = false;
     const started = Date.now();
     const tmp = `${this.file}.tmp`;
