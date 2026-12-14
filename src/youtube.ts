@@ -42,6 +42,15 @@ interface State {
   quota?: QuotaUsage;
 }
 
+/** why a video is being looked up, for the event's log line */
+interface Lookup {
+  /** found by the first sweep of its channel: report as already existing, not as new */
+  initial: boolean;
+  via: 'push' | 'sweep' | 'recheck';
+  /** when it was queued (a recheck: when it fell due) */
+  queuedAt: number;
+}
+
 const SEEN_CAP = 50_000;
 const SEEN_TRIM = 1_000;
 const DROP_UPCOMING_AFTER = 7 * 24 * 3600_000;
@@ -80,8 +89,8 @@ export class YouTubeMonitor {
   private seen = new Set<string>();
   private secret = '';
   private callbackPath: string;
-  /** videos to look up on the next flush; value = `initial` flag */
-  private pending = new Map<string, boolean>();
+  /** videos to look up on the next flush */
+  private pending = new Map<string, Lookup>();
   private nextCheck = new Map<string, number>();
   /** video id -> check phase last logged, so only phase changes are logged */
   private lastPhase = new Map<string, string>();
@@ -413,8 +422,10 @@ export class YouTubeMonitor {
         if (!this.channels.has(e.channelId)) action = 'ignored_unwatched_channel';
         else if (this.seen.has(e.videoId) && !this.state.tracked[e.videoId]) action = 'ignored_finished_video';
         else {
-          action = this.pending.has(e.videoId) ? 'already_queued' : 'queued';
-          this.pending.set(e.videoId, false);
+          const queuedBefore = this.pending.get(e.videoId);
+          action = queuedBefore ? 'already_queued' : 'queued';
+          // a push says this video changed just now: it isn't initial, whatever queued it before
+          this.pending.set(e.videoId, { initial: false, via: 'push', queuedAt: queuedBefore?.via === 'push' ? queuedBefore.queuedAt : Date.now() });
           queued++;
         }
         subLog.info('push received', {
@@ -450,7 +461,7 @@ export class YouTubeMonitor {
         let fresh = 0;
         for (const v of videoIds)
           if (!this.seen.has(v) && !this.state.tracked[v] && !this.pending.has(v)) {
-            this.pending.set(v, initial);
+            this.pending.set(v, { initial, via: 'sweep', queuedAt: Date.now() });
             fresh++;
           }
         queued += fresh;
@@ -474,12 +485,13 @@ export class YouTubeMonitor {
     if (Date.now() < this.apiPausedUntil) return;
     const now = Date.now();
     // due checks of tracked streams first, so a large backlog (e.g. the first sweep) never delays them
-    const batch = new Map<string, boolean>();
-    for (const [id, at] of this.nextCheck) if (at <= now) batch.set(id, false);
+    const batch = new Map<string, Lookup>();
+    for (const [id, at] of this.nextCheck)
+      if (at <= now) batch.set(id, this.pending.get(id) ?? { initial: false, via: 'recheck', queuedAt: at });
     const due = batch.size;
-    for (const [id, initial] of this.pending) {
+    for (const [id, lookup] of this.pending) {
       if (batch.size >= MAX_PER_FLUSH) break;
-      if (!batch.has(id)) batch.set(id, initial);
+      if (!batch.has(id)) batch.set(id, lookup);
     }
     if (!batch.size) return;
 
@@ -488,25 +500,25 @@ export class YouTubeMonitor {
     const unitsBefore = this.api.unitsToday;
     // dequeue before the lookup: a push that arrives while it runs queues the video again, since
     // the result may predate the change the push announced
-    const taken = new Map<string, boolean>();
-    for (const [id, initial] of batch) if (this.pending.delete(id)) taken.set(id, initial);
+    const taken = new Map<string, Lookup>();
+    for (const [id, lookup] of batch) if (this.pending.delete(id)) taken.set(id, lookup);
     let looked = false;
     try {
       const found = await this.api.videos([...batch.keys()]);
       looked = true;
       this.counters.video_lookups += batch.size;
       let missing = 0;
-      for (const [id, initial] of batch) {
+      for (const [id, lookup] of batch) {
         const info = found.get(id);
-        if (info) await this.observe(info, initial);
+        if (info) await this.observe(info, lookup);
         else if (this.state.tracked[id]) {
           missing++;
-          await this.vanished(id);
+          await this.vanished(id, lookup);
         } else {
           // not marked seen: a video can be pushed before the API shows it, or be private now and
           // public later, and a later push for it must still be looked up
           missing++;
-          checkLog.debug('video not found (private, deleted or not public yet)', { video_id: id });
+          checkLog.debug('video not found (private, deleted or not public yet)', { video_id: id, detected_via: lookup.via });
         }
       }
       checkLog.debug('batch checked', {
@@ -528,7 +540,7 @@ export class YouTubeMonitor {
         checkLog.error('handling checked videos failed', { videos: batch.size, ...errFields(e, { stack: true }) });
         return;
       }
-      for (const [id, initial] of taken) if (!this.pending.has(id)) this.pending.set(id, initial);
+      for (const [id, lookup] of taken) if (!this.pending.has(id)) this.pending.set(id, lookup);
       this.counters.api_errors++;
       if (e instanceof ApiError && e.quotaExceeded) {
         // nothing will work until the quota resets; a minute after, in case clocks differ
@@ -606,7 +618,9 @@ export class YouTubeMonitor {
 
   // ---------- state transitions ----------
 
-  private async observe(info: VideoInfo, initial: boolean) {
+  private async observe(info: VideoInfo, lookup: Lookup) {
+    const { initial } = lookup;
+    const lx = lookupFields(lookup);
     this.refreshName(info.channelId, info.channelName);
     const prev = this.state.tracked[info.videoId];
     // rechecks that find nothing new are most of all checks; log only first sightings and changes
@@ -617,6 +631,7 @@ export class YouTubeMonitor {
         state: info.state,
         previous_state: prev?.state,
         initial,
+        ...lx,
         scheduled_start: info.scheduledStart,
         actual_start: info.actualStart,
         actual_end: info.actualEnd,
@@ -630,13 +645,13 @@ export class YouTubeMonitor {
         this.markSeen(info.videoId);
       } else if (info.state === 'upcoming') {
         this.track(info, true);
-        await this.emit('stream_scheduled', info, initial ? { initial } : {});
+        await this.emit('stream_scheduled', info, initial ? { initial } : {}, lx);
       } else if (info.state === 'live') {
         this.track(info, false);
-        await this.emitLive(info, true, initial);
+        await this.emitLive(info, true, initial, lx);
       } else {
         this.markSeen(info.videoId);
-        if (info.state === 'video' && !initial && this.cfg.logUploads) await this.emit('video_uploaded', info);
+        if (info.state === 'video' && !initial && this.cfg.logUploads) await this.emit('video_uploaded', info, {}, lx);
       }
       return;
     }
@@ -646,7 +661,7 @@ export class YouTubeMonitor {
         const from = prev.scheduledStart;
         prev.scheduledStart = info.scheduledStart;
         this.store.dirty = true;
-        await this.emit('stream_rescheduled', info, {}, { previous_scheduled_start: from });
+        await this.emit('stream_rescheduled', info, {}, { previous_scheduled_start: from, ...lx });
       } else if (Date.now() - this.upcomingSince(prev) > DROP_UPCOMING_AFTER) {
         checkLog.info('dropping scheduled stream that never started', {
           ...this.chFields(info.channelId),
@@ -660,15 +675,15 @@ export class YouTubeMonitor {
     } else if (prev.state === 'upcoming' && info.state === 'live') {
       prev.state = 'live';
       this.store.dirty = true;
-      await this.emitLive(info, !prev.wasScheduled, false);
+      await this.emitLive(info, !prev.wasScheduled, false, lx);
     } else if (prev.state === 'upcoming' && info.state === 'ended') {
-      checkLog.warn('stream went live and ended between checks', { ...this.chFields(info.channelId), video_id: info.videoId });
-      await this.emitLive(info, false, false);
-      await this.finish(info, 'stream_ended');
+      checkLog.warn('stream went live and ended between checks', { ...this.chFields(info.channelId), video_id: info.videoId, ...lx });
+      await this.emitLive(info, false, false, lx);
+      await this.finish(info, 'stream_ended', undefined, lx);
     } else if (prev.state === 'live' && info.state !== 'live') {
-      await this.finish(info, 'stream_ended');
+      await this.finish(info, 'stream_ended', undefined, lx);
     } else if (prev.state === 'upcoming' && info.state === 'video') {
-      await this.finish(info, 'stream_canceled', 'converted_to_video');
+      await this.finish(info, 'stream_canceled', 'converted_to_video', lx);
     }
     this.schedule(info.videoId);
   }
@@ -687,7 +702,7 @@ export class YouTubeMonitor {
     return t.scheduledStart ? Date.parse(t.scheduledStart) : (t.trackedAt ?? 0); // absent in older state files
   }
 
-  private async vanished(videoId: string) {
+  private async vanished(videoId: string, lookup: Lookup) {
     const t = this.state.tracked[videoId]!;
     const info: VideoInfo = {
       videoId,
@@ -698,7 +713,7 @@ export class YouTubeMonitor {
       scheduledStart: t.scheduledStart,
       url: `https://www.youtube.com/watch?v=${videoId}`,
     };
-    await this.finish(info, t.state === 'live' ? 'stream_ended' : 'stream_canceled', 'deleted_or_private');
+    await this.finish(info, t.state === 'live' ? 'stream_ended' : 'stream_canceled', 'deleted_or_private', lookupFields(lookup));
   }
 
   private track(info: VideoInfo, wasScheduled: boolean) {
@@ -715,18 +730,18 @@ export class YouTubeMonitor {
     this.schedule(info.videoId);
   }
 
-  private async finish(info: VideoInfo, type: EventType, cause?: string) {
+  private async finish(info: VideoInfo, type: EventType, cause?: string, logExtra: Fields = {}) {
     delete this.state.tracked[info.videoId];
     this.nextCheck.delete(info.videoId);
     this.lastPhase.delete(info.videoId);
     this.markSeen(info.videoId);
-    await this.emit(type, info, {}, { cause });
+    await this.emit(type, info, {}, { cause, ...logExtra });
   }
 
-  private async emitLive(info: VideoInfo, unscheduled: boolean, initial: boolean) {
-    if (initial) return this.emit('stream_live', info, { initial });
+  private async emitLive(info: VideoInfo, unscheduled: boolean, initial: boolean, logExtra: Fields) {
+    if (initial) return this.emit('stream_live', info, { initial }, logExtra);
     const delay = info.actualStart ? Math.round((Date.now() - Date.parse(info.actualStart)) / 1000) : undefined;
-    await this.emit('stream_live', info, { unscheduled, detectionDelay: delay });
+    await this.emit('stream_live', info, { unscheduled, detectionDelay: delay }, logExtra);
   }
 
   private async emit(type: EventType, info: VideoInfo, extra: Partial<MonitorEvent> = {}, logExtra: Fields = {}) {
@@ -815,4 +830,9 @@ export class YouTubeMonitor {
     this.state.quota = this.api.quota;
     await this.store.save();
   }
+}
+
+/** How the change was found, and how long the lookup waited after the push, sweep or due time. */
+function lookupFields(l: Lookup): Fields {
+  return { detected_via: l.via, queue_ms: Date.now() - l.queuedAt };
 }
