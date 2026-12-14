@@ -64,13 +64,19 @@ export class TwitchApi {
     this.tokenRequest ??= (async () => {
       const started = performance.now();
       try {
-        // credentials go in the body, never the URL, so they can't end up in logs
-        const res = await fetch(TOKEN_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
-          body: new URLSearchParams({ client_id: this.clientId, client_secret: this.clientSecret, grant_type: 'client_credentials' }),
-          signal: AbortSignal.timeout(20_000),
-        });
+        let res: Response;
+        try {
+          // credentials go in the body, never the URL, so they can't end up in logs
+          res = await fetch(TOKEN_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+            body: new URLSearchParams({ client_id: this.clientId, client_secret: this.clientSecret, grant_type: 'client_credentials' }),
+            signal: AbortSignal.timeout(20_000),
+          });
+        } catch (e) {
+          log.warn('token request failed', { duration_ms: ms(started), ...errFields(e) });
+          throw e;
+        }
         const body: any = await res.json().catch(() => ({}));
         if (!res.ok || !body.access_token) {
           log.warn('token request failed', { status: res.status, duration_ms: ms(started), message: body.message });
