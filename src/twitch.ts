@@ -62,6 +62,8 @@ export class TwitchMonitor {
   /** configured channels: user id -> names */
   private channels = new Map<string, { login: string; name: string; lichess: string }>();
   private recentlyEnded = new Map<string, number>();
+  /** user id -> stream_live being sent for a stream.online (title lookup in progress) */
+  private announcing = new Map<string, Promise<void>>();
   private seenMessages = new Map<string, number>();
   private resyncTimer?: ReturnType<typeof setTimeout>;
   private counters = zeroCounters();
@@ -344,14 +346,23 @@ export class TwitchMonitor {
     const live: LiveStream = { streamId: ev.id, title: '', category: '', startedAt: ev.started_at, detectedAt: Date.now() };
     this.state.live[userId] = live;
     this.store.dirty = true;
-    // stream.online carries no title; the channel endpoint has it immediately
+    const announce = (async () => {
+      // stream.online carries no title; the channel endpoint has it immediately
+      try {
+        const info = await this.api.channel(userId);
+        if (info) Object.assign(live, info);
+      } catch (e) {
+        log.warn('fetching stream title failed; reporting without it', { ...this.chFields(userId), ...errFields(e) });
+      }
+      await this.emitLive(userId, live, false, 'notification');
+    })();
+    // an offline that arrives meanwhile waits for this, so stream_ended never comes before stream_live
+    this.announcing.set(userId, announce);
     try {
-      const info = await this.api.channel(userId);
-      if (info) Object.assign(live, info);
-    } catch (e) {
-      log.warn('fetching stream title failed; reporting without it', { ...this.chFields(userId), ...errFields(e) });
+      await announce;
+    } finally {
+      if (this.announcing.get(userId) === announce) this.announcing.delete(userId);
     }
-    await this.emitLive(userId, false, 'notification');
   }
 
   // ---------- live status sync ----------
@@ -378,10 +389,11 @@ export class TwitchMonitor {
         await this.endStream(s.userId, 'replaced_by_new_stream');
         ended++;
       }
-      this.state.live[s.userId] = { streamId: s.id, title: s.title, category: s.category, startedAt: s.startedAt, detectedAt: Date.now() };
+      const live: LiveStream = { streamId: s.id, title: s.title, category: s.category, startedAt: s.startedAt, detectedAt: Date.now() };
+      this.state.live[s.userId] = live;
       this.store.dirty = true;
       wentLive++;
-      await this.emitLive(s.userId, !checked.has(s.userId), 'sync');
+      await this.emitLive(s.userId, live, !checked.has(s.userId), 'sync');
     }
     for (const [userId, live] of Object.entries(this.state.live)) {
       if (!this.channels.has(userId)) {
@@ -407,6 +419,8 @@ export class TwitchMonitor {
   // ---------- events ----------
 
   private async endStream(userId: string, cause: string) {
+    const announcing = this.announcing.get(userId);
+    if (announcing) await announcing.catch(() => {}); // its failure is logged where it runs
     const live = this.state.live[userId];
     if (!live) return log.debug('offline for a stream we did not know was live', { ...this.chFields(userId), cause });
     delete this.state.live[userId];
@@ -415,8 +429,8 @@ export class TwitchMonitor {
     await this.emit('stream_ended', userId, live, { actualEnd: new Date().toISOString() }, { cause });
   }
 
-  private async emitLive(userId: string, initial: boolean, via: string) {
-    const live = this.state.live[userId]!;
+  /** `live` is passed in, not read from state: the stream may already have ended and been removed */
+  private async emitLive(userId: string, live: LiveStream, initial: boolean, via: string) {
     if (initial) return this.emit('stream_live', userId, live, { initial }, { detected_via: via });
     const delay = Math.round((Date.now() - Date.parse(live.startedAt)) / 1000);
     await this.emit('stream_live', userId, live, { detectionDelay: Number.isFinite(delay) ? delay : undefined }, { detected_via: via });
