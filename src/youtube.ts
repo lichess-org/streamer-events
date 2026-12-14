@@ -337,7 +337,10 @@ export class YouTubeMonitor {
       const challenge = q.get('hub.challenge') ?? '';
       const f = { hub_mode: mode, ...(channelId ? this.chFields(channelId) : { topic }) };
       if (mode === 'subscribe' && channelId && this.channels.has(channelId)) {
-        const leaseS = Number(q.get('hub.lease_seconds') ?? this.cfg.leaseSeconds);
+        const given = Number(q.get('hub.lease_seconds'));
+        // a missing or garbled lease would make renewAt NaN, and the channel would be resubscribed every pass
+        const leaseS = Number.isFinite(given) && given > 0 ? given : this.cfg.leaseSeconds;
+        if (leaseS !== given) subLog.warn('hub sent no usable lease; assuming the requested one', { ...f, hub_lease_seconds: q.get('hub.lease_seconds') });
         const now = Date.now();
         const renewAt = now + leaseS * 1000 * (0.6 + Math.random() * 0.25);
         const prev = this.state.subs[channelId];
