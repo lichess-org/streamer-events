@@ -82,6 +82,8 @@ export class YouTubeMonitor {
   /** videos to look up on the next flush; value = `initial` flag */
   private pending = new Map<string, boolean>();
   private nextCheck = new Map<string, number>();
+  /** video id -> check phase last logged, so only phase changes are logged */
+  private lastPhase = new Map<string, string>();
   private flushing = false;
   private apiPausedUntil = 0;
   /** lookups failed in a row (not counting quota errors); sets the backoff */
@@ -546,7 +548,11 @@ export class YouTubeMonitor {
 
   private schedule(videoId: string) {
     const t = this.state.tracked[videoId];
-    if (!t) return this.nextCheck.delete(videoId);
+    if (!t) {
+      this.nextCheck.delete(videoId);
+      this.lastPhase.delete(videoId);
+      return;
+    }
     const now = Date.now();
     let delay: number;
     let phase: string;
@@ -579,7 +585,6 @@ export class YouTubeMonitor {
       this.lastPhase.set(videoId, phase);
     }
   }
-  private lastPhase = new Map<string, string>();
 
   // ---------- state transitions ----------
 
