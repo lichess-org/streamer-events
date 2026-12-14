@@ -83,6 +83,8 @@ export class YouTubeMonitor {
   private nextCheck = new Map<string, number>();
   private flushing = false;
   private apiPausedUntil = 0;
+  /** lookups failed in a row (not counting quota errors); sets the backoff */
+  private lookupFailures = 0;
   private quotaWarned = false;
   private counters = zeroCounters();
   private startedAt = Date.now();
@@ -490,8 +492,13 @@ export class YouTubeMonitor {
         duration_ms: Date.now() - started,
       });
       this.checkQuota();
+      this.lookupFailures = 0;
     } catch (e) {
-      if (!looked) for (const [id, initial] of taken) if (!this.pending.has(id)) this.pending.set(id, initial);
+      if (looked) {
+        checkLog.error('handling checked videos failed', { videos: batch.size, ...errFields(e) });
+        return;
+      }
+      for (const [id, initial] of taken) if (!this.pending.has(id)) this.pending.set(id, initial);
       this.counters.api_errors++;
       if (e instanceof ApiError && e.quotaExceeded) {
         this.apiPausedUntil = Date.now() + 30 * 60_000;
@@ -502,7 +509,16 @@ export class YouTubeMonitor {
           ...errFields(e),
         });
       } else {
-        checkLog.error('video check failed; will retry', { videos: batch.size, duration_ms: Date.now() - started, ...errFields(e) });
+        // back off (2 s, 4 s … 5 min) rather than retrying every second while the API is down
+        const backoff = Math.min(2000 * 2 ** this.lookupFailures++, 5 * 60_000);
+        this.apiPausedUntil = Date.now() + backoff;
+        checkLog.error('video check failed; will retry', {
+          videos: batch.size,
+          duration_ms: Date.now() - started,
+          retry_in_ms: backoff,
+          consecutive_failures: this.lookupFailures,
+          ...errFields(e),
+        });
       }
     } finally {
       this.flushing = false;
