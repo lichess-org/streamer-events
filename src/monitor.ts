@@ -5,6 +5,7 @@ import type { Server } from 'bun';
 import { ApiError, YouTubeApi, type ChannelInfo, type VideoInfo, type VideoState } from './api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
+import { mapConcurrent, parseEntry } from './channels.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 
 export interface Config {
@@ -212,19 +213,28 @@ export class Monitor {
     const unitsBefore = this.api.unitsToday;
     let cached = 0;
     let failed = 0;
-    const byId: string[] = [];
+    const byId: [string, string][] = [];
+    const byHandle: [string, string][] = [];
     for (const input of this.cfg.channels) {
       const hit = this.state.resolved[input];
       if (hit) {
         this.channels.set(hit.channelId, hit);
         cached++;
-      } else if (parseChannelId(input)) byId.push(input);
+        continue;
+      }
+      const entry = parseEntry(input);
+      if (entry.kind === 'id') byId.push([input, entry.channelId]);
+      else if (entry.kind === 'handle') byHandle.push([input, entry.handle]);
+      else {
+        failed++;
+        log.warn('invalid channel entry', { input, reason: entry.reason });
+      }
     }
     if (byId.length) {
       try {
-        const found = await this.api.channelsById(byId.map(i => parseChannelId(i)!));
-        for (const input of byId) {
-          const ch = found.find(c => c.channelId === parseChannelId(input));
+        const found = await this.api.channelsById(byId.map(([, id]) => id));
+        for (const [input, id] of byId) {
+          const ch = found.find(c => c.channelId === id);
           if (ch) this.addChannel(input, ch);
           else {
             failed++;
@@ -236,14 +246,7 @@ export class Monitor {
         log.error('resolving channel ids failed', { count: byId.length, ...errFields(e) });
       }
     }
-    for (const input of this.cfg.channels) {
-      if (this.state.resolved[input] || parseChannelId(input)) continue;
-      const handle = parseHandle(input);
-      if (!handle) {
-        failed++;
-        log.warn('invalid channel entry; expected a channel id, @handle or channel URL', { input });
-        continue;
-      }
+    for (const [input, handle] of byHandle) {
       try {
         const ch = await this.api.channelByHandle(handle);
         if (ch) this.addChannel(input, ch);
@@ -267,7 +270,8 @@ export class Monitor {
     await this.saveState();
   }
 
-  private addChannel(input: string, ch: ChannelInfo) {
+  private addChannel(input: string, found: ChannelInfo) {
+    const ch = { channelId: found.channelId, name: found.name }; // keep the cached state small
     this.state.resolved[input] = ch;
     this.channels.set(ch.channelId, ch);
     log.debug('channel resolved', { input, channel_id: ch.channelId, channel_name: ch.name });
@@ -851,24 +855,6 @@ const eventMessages: Record<EventType, string> = {
   stream_canceled: 'stream canceled',
   video_uploaded: 'video uploaded',
 };
-
-function parseChannelId(input: string): string | undefined {
-  return input.match(/(?:^|\/channel\/)(UC[\w-]{22})(?:$|[/?#])/)?.[1];
-}
-
-function parseHandle(input: string): string | undefined {
-  const m = input.match(/^@?([\w.-]{3,30})$/) ?? input.match(/youtube\.com\/@([\w.-]{3,30})/);
-  return m ? `@${m[1]}` : undefined;
-}
-
-async function mapConcurrent<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
-  let i = 0;
-  await Promise.all(
-    Array.from({ length: limit }, async () => {
-      while (i < items.length) await fn(items[i++]!);
-    }),
-  );
-}
 
 function countBy(xs: string[]): Record<string, number> {
   const out: Record<string, number> = {};

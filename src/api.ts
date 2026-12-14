@@ -25,6 +25,10 @@ export interface VideoInfo {
 export interface ChannelInfo {
   channelId: string;
   name: string;
+  /** the channel's own @handle, as YouTube reports it */
+  handle?: string;
+  /** number of public videos */
+  videoCount?: number;
 }
 
 export class ApiError extends Error {
@@ -104,30 +108,43 @@ export class YouTubeApi {
 
   async channelByHandle(handle: string): Promise<ChannelInfo | undefined> {
     const body = await this.call('channels', {
-      part: 'snippet',
+      part: 'snippet,statistics',
       forHandle: handle.startsWith('@') ? handle : `@${handle}`,
-      fields: 'items(id,snippet(title))',
+      fields: CHANNEL_FIELDS,
     });
     const item = body.items?.[0];
-    return item && { channelId: item.id, name: item.snippet.title };
+    return item && toChannelInfo(item);
   }
 
   async channelsById(ids: string[]): Promise<ChannelInfo[]> {
     const out: ChannelInfo[] = [];
     for (let i = 0; i < ids.length; i += BATCH) {
       const body = await this.call('channels', {
-        part: 'snippet',
+        part: 'snippet,statistics',
         id: ids.slice(i, i + BATCH).join(','),
-        fields: 'items(id,snippet(title))',
+        fields: CHANNEL_FIELDS,
         maxResults: String(BATCH),
       });
-      for (const item of body.items ?? []) out.push({ channelId: item.id, name: item.snippet.title });
+      for (const item of body.items ?? []) out.push(toChannelInfo(item));
     }
     return out;
   }
 }
 
 const ms = (since: number) => Math.round(performance.now() - since);
+
+// channels.list costs 1 unit whichever parts are requested
+const CHANNEL_FIELDS = 'items(id,snippet(title,customUrl),statistics(videoCount))';
+
+function toChannelInfo(item: any): ChannelInfo {
+  const count = item.statistics?.videoCount;
+  return {
+    channelId: item.id,
+    name: item.snippet?.title ?? '',
+    handle: item.snippet?.customUrl,
+    videoCount: count === undefined ? undefined : Number(count),
+  };
+}
 
 function toVideoInfo(item: any): VideoInfo {
   const s = item.snippet ?? {};

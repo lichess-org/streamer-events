@@ -19,6 +19,29 @@ Watches YouTube channels (thousands of them) and logs when streams are scheduled
 
 Channels can be `@handle`, `UC…` channel ids, or channel URLs. Ids are cheapest: they're resolved 50 per API call, while each handle costs a call of its own. Both are resolved only once and then cached in `state.json`.
 
+### Checking the channel list
+
+```bash
+devenv shell -- validate              # or: bun validate.ts [config.json]
+```
+
+This looks up every entry in `channels` and prints a report: a summary, counts by problem type, and every problem entry with its position in the list and the reason. It uses the API key but not `publicUrl`, so you can run it before setting up the tunnel.
+
+| problem             | severity | meaning                                                            |
+| ------------------- | -------- | ------------------------------------------------------------------ |
+| `invalid_format`    | error    | not a `@handle`, `UC…` id or channel URL (the reason says why)     |
+| `not_found`         | error    | no channel has this handle or id                                   |
+| `lookup_failed`     | error    | the API request failed (e.g. a network error)                      |
+| `not_checked`       | error    | the daily API quota ran out first                                  |
+| `duplicate_entry`   | warning  | the same entry is listed twice                                     |
+| `duplicate_channel` | warning  | a different entry already points to the same channel              |
+| `no_videos`         | warning  | the channel exists but has no public videos                        |
+
+- `--verbose` also lists every valid channel, with its name, id, handle and video count.
+- `--json` prints the report as JSON, for scripts. Combined with `--verbose`, it gives you every channel's id, so you can replace handles with ids.
+
+The exit code is 0 when there are no errors (warnings are allowed), 1 when any entry has an error, and 2 when the check couldn't run, for example because the API key is invalid. Validation costs the same quota as the monitor's first lookup: 1 unit per 50 ids, plus 1 per handle.
+
 ## How it works
 
 1. **Push notifications.** On startup it subscribes every channel at `pubsubhubbub.appspot.com`. The hub then POSTs to `publicUrl` whenever a channel publishes, updates or deletes a video. This includes scheduling a stream and starting an unscheduled one. Pushes are signed with a secret (generated and saved in `state.json`, unless you set `secret`), and unsigned ones are ignored. Subscriptions are renewed before their lease expires, at randomized times so renewals don't arrive in bursts. Subscriptions that the hub never confirms are retried.

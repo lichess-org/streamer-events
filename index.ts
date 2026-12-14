@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { readFile } from 'node:fs/promises';
-import { defaults, Monitor, type Config } from './src/monitor.ts';
+import { Monitor, type Config } from './src/monitor.ts';
+import { loadConfig } from './src/config.ts';
 import { errFields, rootLog, setLogLevel } from './src/log.ts';
 
 // usage: bun index.ts [config.json]
@@ -14,25 +14,15 @@ process.on('uncaughtException', e => {
 });
 
 const configPath = process.argv[2] ?? 'config.json';
-let fileCfg: Partial<Config>;
+let cfg: Config;
 try {
-  fileCfg = JSON.parse(await readFile(configPath, 'utf8'));
+  cfg = await loadConfig(configPath);
 } catch (e) {
   log.error('could not read config; copy config.example.json to config.json and fill it in', { file: configPath, ...errFields(e) });
   process.exit(1);
 }
 
-const env = process.env;
-const cfg: Config = {
-  ...defaults,
-  ...fileCfg,
-  channels: fileCfg.channels ?? [],
-  apiKey: env.YOUTUBE_API_KEY ?? fileCfg.apiKey ?? '',
-  publicUrl: env.PUBLIC_URL ?? fileCfg.publicUrl ?? '',
-  ...(env.WEBSUB_SECRET && { secret: env.WEBSUB_SECRET }),
-  ...(env.PORT && { port: Number(env.PORT) }),
-};
-if (!env.LOG_LEVEL) setLogLevel(cfg.logLevel);
+if (!process.env.LOG_LEVEL) setLogLevel(cfg.logLevel);
 
 const missing = [
   !cfg.channels.length && 'channels',
