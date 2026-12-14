@@ -36,11 +36,21 @@ export function createLogger(bound: Fields = {}): Logger {
 
 export const rootLog = createLogger({ service: 'streamer-events' });
 
-/** Fields describing an error. Pass as `{ ...errFields(e) }`. */
-export function errFields(e: unknown): Fields {
+/**
+ * Fields describing an error. Pass as `{ ...errFields(e) }`; `stack` adds the stack trace, for
+ * unexpected errors.
+ *
+ * Network errors from fetch carry `code` (ECONNREFUSED, ENOTFOUND, ECONNRESET…). Their `path`
+ * is the request URL, which can hold an API key, so it is never copied.
+ */
+export function errFields(e: unknown, opts: { stack?: boolean } = {}): Fields {
   if (!(e instanceof Error)) return { error: String(e) };
   const extra: Fields = {};
   for (const k of ['status', 'reason'] as const) if (k in e) extra[`error_${k}`] = (e as any)[k];
+  const code = (e as { code?: unknown }).code;
+  if (typeof code === 'string') extra.error_code = code;
+  if (e.cause !== undefined) extra.error_cause = e.cause instanceof Error ? e.cause.message : String(e.cause);
+  if (opts.stack) extra.stack = e.stack;
   return { error: e.message, error_type: e.name, ...extra };
 }
 

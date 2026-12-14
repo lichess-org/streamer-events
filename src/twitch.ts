@@ -331,7 +331,7 @@ export class TwitchMonitor {
     if (type === 'notification') {
       this.counters.notifications++;
       // acknowledge right away; Twitch counts slow responses as failures
-      this.onNotification(sub.type, msg.event ?? {}).catch(e => log.error('handling notification failed', { ...f, ...errFields(e) }));
+      this.onNotification(sub.type, msg.event ?? {}).catch(e => log.error('handling notification failed', { ...f, ...errFields(e, { stack: true }) }));
       return [new Response(null, { status: 204 }), f];
     }
 

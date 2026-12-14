@@ -320,7 +320,7 @@ export class YouTubeMonitor {
           subLog.info('subscription requests sent', { count: due.length, accepted: ok, failed: due.length - ok, duration_ms: Date.now() - started });
         }
       } catch (e) {
-        subLog.error('subscription loop error', errFields(e));
+        subLog.error('subscription loop error', errFields(e, { stack: true }));
       }
       await Bun.sleep(30_000);
     }
@@ -524,7 +524,7 @@ export class YouTubeMonitor {
       this.state.quota = this.api.quota;
     } catch (e) {
       if (looked) {
-        checkLog.error('handling checked videos failed', { videos: batch.size, ...errFields(e) });
+        checkLog.error('handling checked videos failed', { videos: batch.size, ...errFields(e, { stack: true }) });
         return;
       }
       for (const [id, initial] of taken) if (!this.pending.has(id)) this.pending.set(id, initial);

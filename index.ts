@@ -16,7 +16,7 @@ const SHUTDOWN_TIMEOUT = 10_000;
 
 process.on('unhandledRejection', e => log.error('unhandled promise rejection', errFields(e)));
 process.on('uncaughtException', e => {
-  log.error('uncaught exception; exiting', { ...errFields(e), stack: e.stack });
+  log.error('uncaught exception; exiting', errFields(e, { stack: true }));
   process.exit(1);
 });
 
@@ -103,6 +103,6 @@ try {
   process.on('SIGINT', () => stop('SIGINT'));
   process.on('SIGTERM', () => stop('SIGTERM'));
 } catch (e) {
-  log.error('failed to start', { ...errFields(e), stack: (e as Error).stack });
+  log.error('failed to start', errFields(e, { stack: true }));
   process.exit(1);
 }

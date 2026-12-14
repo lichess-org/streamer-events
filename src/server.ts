@@ -21,7 +21,7 @@ export function startServer(port: number, routes: Map<string, Route>): Server<un
         if (route) [res, extra] = await route(req, url);
         else res = new Response('not found', { status: 404 });
       } catch (e) {
-        log.error('request handler error', { method: req.method, path: url.pathname, ...errFields(e) });
+        log.error('request handler error', { method: req.method, path: url.pathname, ...errFields(e, { stack: true }) });
         res = new Response('error', { status: 500 });
       }
       log.debug('http request', {
