@@ -607,6 +607,7 @@ export class YouTubeMonitor {
   // ---------- state transitions ----------
 
   private async observe(info: VideoInfo, initial: boolean) {
+    this.refreshName(info.channelId, info.channelName);
     const prev = this.state.tracked[info.videoId];
     // rechecks that find nothing new are most of all checks; log only first sightings and changes
     if (prev?.state !== info.state)
@@ -785,6 +786,16 @@ export class YouTubeMonitor {
     // trim in chunks: shifting one id off a 50k array on every call is O(n) each time
     if (this.state.seen.length > SEEN_CAP + SEEN_TRIM)
       for (const old of this.state.seen.splice(0, this.state.seen.length - SEEN_CAP)) this.seen.delete(old);
+    this.store.dirty = true;
+  }
+
+  /** Channel names are cached from the first lookup; videos carry the current one. */
+  private refreshName(channelId: string, name: string | undefined) {
+    const ch = this.channels.get(channelId);
+    if (!ch || !name || ch.name === name) return;
+    log.info('youtube channel renamed', { ...this.chFields(channelId), new_name: name });
+    ch.name = name;
+    for (const r of Object.values(this.state.resolved)) if (r.channelId === channelId) r.name = name;
     this.store.dirty = true;
   }
 
