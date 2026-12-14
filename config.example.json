@@ -1,5 +1,7 @@
 {
   "apiKey": "",
+  "twitchClientId": "",
+  "twitchClientSecret": "",
   "publicUrl": "https://your-host.example.com/websub",
   "port": 8080,
   "leaseSeconds": 432000,
@@ -11,6 +13,8 @@
   "logUploads": true,
   "eventFile": "events.jsonl",
   "stateFile": "state.json",
+  "twitchStateFile": "twitch-state.json",
+  "twitchSyncInterval": 300,
   "notify": true,
   "logLevel": "info",
   "statsInterval": 60

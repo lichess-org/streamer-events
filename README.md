@@ -1,22 +1,23 @@
 # youtube-events
 
-Watches YouTube channels (thousands of them) and logs when streams are scheduled, go live and end, and when videos are uploaded. It uses only official endpoints: YouTube's push notifications (WebSub) and the YouTube Data API. No pages are scraped.
+Watches YouTube and Twitch channels (thousands of them) and logs when streams go live and end. For YouTube it also reports when streams are scheduled and when videos are uploaded. It uses only official endpoints: YouTube's push notifications (WebSub) and Data API, and Twitch's EventSub webhooks and Helix API. No pages are scraped.
 
 ## Setup
 
-1. **API key.** In [Google Cloud Console](https://console.cloud.google.com/), enable **YouTube Data API v3** and create an API key. A plain key is enough; you don't need OAuth.
-2. **Public callback URL.** YouTube's hub has to reach this process over HTTPS. Run it on a server behind a reverse proxy, or expose it from your machine with a tunnel, for example:
+1. **YouTube API key** (if you watch YouTube channels). In [Google Cloud Console](https://console.cloud.google.com/), enable **YouTube Data API v3** and create an API key. A plain key is enough; you don't need OAuth.
+2. **Twitch app** (if you watch Twitch channels). In the [Twitch developer console](https://dev.twitch.tv/console/apps), register an application (any OAuth redirect URL works, e.g. `http://localhost`, since it's never used) and create a client secret. Put them in `twitchClientId` and `twitchClientSecret`. Use an app of its own rather than one another service already uses: all EventSub subscriptions of an app share one cost limit (see [Twitch limits](#twitch-limits)).
+3. **Public callback URL.** YouTube and Twitch both have to reach this process over HTTPS. Run it on a server behind a reverse proxy, or expose it from your machine with a tunnel, for example:
    ```bash
    cloudflared tunnel --url http://localhost:8080
    ```
-   Set `publicUrl` to the resulting URL. Any path works (e.g. `https://…/websub`), and the server only answers on that path.
-3. **Config.**
+   Set `publicUrl` to the resulting URL plus a path, e.g. `https://…/websub`. YouTube notifications arrive on that path, and Twitch ones on `/eventsub` on the same host (set `twitchPublicUrl` to use another URL; Twitch requires HTTPS on port 443).
+4. **Config.**
    ```bash
-   cp config.example.json config.json       # add apiKey, publicUrl
+   cp config.example.json config.json       # add apiKey, Twitch credentials, publicUrl
    cp channels.example.json channels.json   # add channels
    bun index.ts
    ```
-   `YOUTUBE_API_KEY`, `PUBLIC_URL`, `WEBSUB_SECRET`, `PORT` and `CHANNELS_FILE` environment variables override the config file.
+   `YOUTUBE_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `PUBLIC_URL`, `WEBSUB_SECRET`, `PORT` and `CHANNELS_FILE` environment variables override the config file.
 
 ### Channels
 
@@ -24,13 +25,17 @@ The channels to watch go in `channels.json`, next to `config.json`. To use anoth
 
 ```json
 [
-  { "lichess": "username", "channel": "UCBJycsmduvYEL83R_U4JriQ", "type": "youtube" }
+  { "lichess": "username", "channel": "UCBJycsmduvYEL83R_U4JriQ", "type": "youtube" },
+  { "lichess": "other-user", "channel": "12826", "type": "twitch" }
 ]
 ```
 
 - `lichess` is the Lichess username. It's included in every event (`lichess`) and in log lines about that channel.
-- `channel` is a `UC…` channel id, an `@handle`, or a channel URL. Ids are cheapest: they're resolved 50 per API call, while each handle costs a call of its own. Both are resolved only once and then cached in `state.json`.
-- `type` is the platform. Only `youtube` entries are monitored; others are skipped. If it's left out, `youtube` is assumed.
+- `type` is `youtube` or `twitch`. Other types are skipped. If it's left out, `youtube` is assumed.
+- `channel`, for YouTube, is a `UC…` channel id, an `@handle`, or a channel URL. Ids are cheapest: they're resolved 50 per API call, while each handle costs a call of its own. Both are resolved only once and then cached in `state.json`.
+- `channel`, for Twitch, is the numeric user id, the login, or a `twitch.tv/login` URL. An all-digit value is always read as a user id. Ids are best, because logins can change. Either way, the monitor looks up every Twitch channel's current name on startup, 100 per call.
+
+You only need credentials for the platforms you list: the YouTube API key for `youtube` entries, the Twitch app for `twitch` entries.
 
 If the same channel is listed for two Lichess users, the first entry wins and a warning is logged.
 
@@ -40,25 +45,27 @@ If the same channel is listed for two Lichess users, the first entry wins and a 
 devenv shell -- validate              # or: bun validate.ts [config.json]
 ```
 
-This looks up every entry in `channels.json` and prints a report: a summary, counts by problem type, and every problem entry with its position in the list and the reason. It uses the API key but not `publicUrl`, so you can run it before setting up the tunnel.
+This looks up every entry in `channels.json` and prints a report: a summary, counts by problem type, and every problem entry with its position in the list and the reason. It uses the YouTube API key and the Twitch credentials but not `publicUrl`, so you can run it before setting up the tunnel.
 
 | problem             | severity | meaning                                                            |
 | ------------------- | -------- | ------------------------------------------------------------------ |
-| `invalid_format`    | error    | missing `lichess` or `channel`, or `channel` isn't a `@handle`, `UC…` id or channel URL (the reason says why) |
-| `not_found`         | error    | no channel has this handle or id                                   |
+| `invalid_format`    | error    | missing `lichess` or `channel`, or `channel` isn't valid for its type (the reason says why) |
+| `not_found`         | error    | no channel or user has this handle, id or login                    |
 | `lookup_failed`     | error    | the API request failed (e.g. a network error)                      |
-| `not_checked`       | error    | the daily API quota ran out first                                  |
+| `not_checked`       | error    | the daily YouTube quota ran out first, or that platform's credentials aren't set |
 | `duplicate_entry`   | warning  | the same entry is listed twice                                     |
 | `duplicate_channel` | warning  | a different entry already points to the same channel              |
 | `no_videos`         | warning  | the channel exists but has no public videos                        |
-| `other_type`        | warning  | `type` isn't `youtube`, so the entry is skipped                    |
+| `other_type`        | warning  | `type` isn't `youtube` or `twitch`, so the entry is skipped        |
 
-- `--verbose` also lists every valid channel, with its name, id, handle and video count.
+- `--verbose` also lists every valid channel, with its name and id, plus the handle and video count (YouTube) or login (Twitch).
 - `--json` prints the report as JSON, for scripts. Combined with `--verbose`, it gives you every channel's id, so you can replace handles with ids.
 
-The exit code is 0 when there are no errors (warnings are allowed), 1 when any entry has an error, and 2 when the check couldn't run, for example because the API key is invalid. Validation costs the same quota as the monitor's first lookup: 1 unit per 50 ids, plus 1 per handle.
+The exit code is 0 when there are no errors (warnings are allowed), 1 when any entry has an error, and 2 when the check couldn't run, for example because the API key or Twitch credentials are invalid. Validation costs the same YouTube quota as the monitor's first lookup: 1 unit per 50 ids, plus 1 per handle. Twitch lookups take 1 call per 100 channels.
 
 ## How it works
+
+### YouTube
 
 1. **Push notifications.** On startup it subscribes every channel at `pubsubhubbub.appspot.com`. The hub then POSTs to `publicUrl` whenever a channel publishes, updates or deletes a video. This includes scheduling a stream and starting an unscheduled one. Pushes are signed with a secret (generated and saved in `state.json`, unless you set `secret`), and unsigned ones are ignored. Subscriptions are renewed before their lease expires, at randomized times so renewals don't arrive in bursts. Subscriptions that the hub never confirms are retried.
 2. **Batched checks.** Every video announced by a push is looked up with `videos.list`, 50 per call. Scheduled streams are rechecked every `upcomingSlowInterval` (30 min). From `upcomingFastWindow` (10 min) before the start, they're rechecked every `upcomingFastInterval` (10s), and this continues for an hour past the scheduled time. Live streams are rechecked every `liveCheckInterval` (2 min) to catch when they end. All checks that are due at the same moment share one API call.
@@ -66,20 +73,33 @@ The exit code is 0 when there are no errors (warnings are allowed), 1 when any e
 
 So scheduled streams are detected within about `upcomingFastInterval` of going live. Unscheduled streams are detected as soon as the push arrives, typically seconds to a minute after they start.
 
+### Twitch
+
+1. **EventSub webhooks.** On startup it makes sure every channel has a `stream.online` and a `stream.offline` subscription pointing at the Twitch callback URL. Twitch POSTs to that URL within seconds of a stream starting or ending. Messages are signed with a secret (generated and saved in `twitch-state.json`, unless you set `twitchSecret`). Messages with a bad signature, older than 10 minutes, or already seen are rejected. A `stream.online` message has no title, so the monitor fetches the channel's title and category (1 API call) before reporting the event.
+2. **Subscription upkeep.** Subscriptions stay on Twitch's side until deleted, so there's nothing to renew. On every startup, the monitor lists the app's subscriptions and fixes its own: it deletes those for channels you removed, those pointing at an old callback URL (e.g. after the tunnel URL changed), and those Twitch has disabled, and creates whatever is missing. It only ever deletes subscriptions it created (recorded in `twitch-state.json`) or that point at its own callback URL, so subscriptions made by other services using the same app are left alone. If Twitch revokes a subscription after repeated delivery failures, it's recreated a minute later.
+3. **Live status check.** On startup, and then every `twitchSyncInterval` seconds (300 by default), it checks which channels are live (1 call per 100 channels). This catches streams that started or ended while the monitor was down or a notification was lost. A stream reported by a notification in the last 3 minutes isn't contradicted by this check, because Twitch's stream list can lag behind.
+
+So Twitch streams are usually detected within seconds of going live, and at the latest at the next live status check.
+
+### Twitch limits
+
+- **Subscription cost.** Each app can hold EventSub subscriptions with a total cost of 10,000, and each channel takes 2 (online and offline). So one app covers up to about 5,000 channels, shared with anything else using the same app. When the limit is reached, a warning is logged and the remaining channels go unsubscribed (the live status check still covers them).
+- **Rate limit.** 800 API calls a minute. The first run makes 2 calls per channel to create subscriptions, so 3,000 channels take a few minutes. The monitor slows down automatically when the limit runs low.
+
 ## Events
 
 | type                 | when                                              |
 | -------------------- | ------------------------------------------------- |
-| `stream_scheduled`   | a scheduled stream or premiere appears            |
-| `stream_rescheduled` | its scheduled start changes                       |
-| `stream_live`        | a stream goes live                                |
-| `stream_ended`       | a live stream ends                                |
-| `stream_canceled`    | a scheduled stream is deleted, made private, or turned into a regular video |
-| `video_uploaded`     | a regular video is published                      |
+| `stream_scheduled`   | a scheduled stream or premiere appears (YouTube)  |
+| `stream_rescheduled` | its scheduled start changes (YouTube)             |
+| `stream_live`        | a stream goes live (YouTube and Twitch)           |
+| `stream_ended`       | a live stream ends (YouTube and Twitch)           |
+| `stream_canceled`    | a scheduled stream is deleted, made private, or turned into a regular video (YouTube) |
+| `video_uploaded`     | a regular video is published (YouTube)            |
 
-Every event has the streamer's Lichess username in `lichess`, plus the YouTube `channelId` and `channelName`. Each event is logged (see below) and appended to `events.jsonl` (`eventFile`). When `notify` is true, a `stream_live` event also shows a macOS notification. When `webhook` is set, every event is POSTed to that URL. A `stream_live` event includes `actualStart`, which is YouTube's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true` and trigger no notification.
+Every event has `platform` (`youtube` or `twitch`), the streamer's Lichess username in `lichess`, and `channelId` and `channelName` (for Twitch, the user id and display name). YouTube events have `videoId`. Twitch events have `streamId`, `login` and `category` (e.g. `Chess`). Each event is logged (see below) and appended to `events.jsonl` (`eventFile`). When `notify` is true, a `stream_live` event also shows a macOS notification. When `webhook` is set, every event is POSTed to that URL. A `stream_live` event includes `actualStart`, which is the platform's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true` and trigger no notification.
 
-## Quota
+## YouTube quota
 
 Each API call costs 1 unit, and the default quota is 10,000 a day (it resets at midnight Pacific time). For 3000 channels, expect roughly 5–7k units a day, mostly from the fast checks near stream starts. The first run costs more: up to ~900 units for the sweep's backlog, plus 1 unit per `@handle`. A warning is logged at 8,000 units, and when the quota runs out, checks pause for 30 minutes and then retry. If you need more, raise `upcomingFastInterval`, or request more quota from Google (it's free).
 
@@ -88,17 +108,17 @@ Each API call costs 1 unit, and the default quota is 10,000 a day (it resets at 
 Logs go to stdout, one JSON object per line, so Loki can ingest them as is (through Alloy, Promtail, the Docker driver, etc.):
 
 ```json
-{"ts":"2026-11-28T12:03:12.009Z","level":"info","msg":"stream went live","service":"youtube-events","component":"events","event_type":"stream_live","lichess":"example-user","channel_id":"UC…","channel_name":"NASA","video_id":"YLrybIli73I","title":"…","url":"…","scheduled_start":"…","actual_start":"…","detection_delay_s":4}
+{"ts":"2026-11-28T12:03:12.009Z","level":"info","msg":"stream went live","service":"youtube-events","component":"events","event_type":"stream_live","platform":"youtube","lichess":"example-user","channel_id":"UC…","channel_name":"NASA","video_id":"YLrybIli73I","title":"…","url":"…","scheduled_start":"…","actual_start":"…","detection_delay_s":4}
 ```
 
 - `LOG_LEVEL` (or `logLevel` in the config) sets the minimum level: `debug`, `info` (the default), `warn` or `error`. `debug` adds a line for every API call, HTTP request, check, state save and schedule change.
 - `LOG_FORMAT=pretty` prints colored, human-readable lines instead of JSON. Use it for running in a terminal.
 - Every line has `ts`, `level`, `msg`, `service` and `component`. Keys are snake_case. Durations are `duration_ms`.
-- The API key is never logged. The push secret is never logged either.
+- The API key, the Twitch client secret and access token, and both signing secrets are never logged.
 
-**Components:** `main`, `monitor`, `api`, `websub`, `http`, `sweep`, `checks`, `events`, `state`.
+**Components:** `main`, `http`, `events`; for YouTube `monitor`, `api`, `websub`, `sweep`, `checks`, `state`; for Twitch `twitch`, `twitch_api`, `eventsub`.
 
-**Stats:** every `statsInterval` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`.
+**Stats:** every `statsInterval` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`. Twitch logs its own `stats` line (`component="twitch"`) with `channels`, `live`, `subscriptions` vs `subscriptions_expected`, `api_calls_total`, and counters for `notifications`, `notifications_rejected`, `verifications`, `revocations` and `events`.
 
 ### Loki
 

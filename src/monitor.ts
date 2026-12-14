@@ -1,12 +1,13 @@
-import { readFile, writeFile, appendFile, rename } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { readFile, writeFile, rename } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import type { Server } from 'bun';
 import { ApiError, YouTubeApi, type ChannelInfo, type VideoInfo, type VideoState } from './api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
 import { describeEntry, mapConcurrent, parseConfigEntry, type ChannelConfig } from './channels.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
+import type { EventSink, EventType, MonitorEvent } from './events.ts';
+
+export type { EventType, MonitorEvent } from './events.ts';
 
 export interface Config {
   /** channels to watch, loaded from `channelsFile`: { lichess: username, channel: UC… id / @handle / URL, type: "youtube" } */
@@ -46,6 +47,17 @@ export interface Config {
   logLevel?: string;
   /** seconds between `stats` log lines; 0 disables */
   statsInterval: number;
+
+  /** Twitch app credentials (dev.twitch.tv/console); needed only for twitch entries */
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  /** public HTTPS URL (port 443) for Twitch EventSub; default: `/eventsub` on publicUrl's host */
+  twitchPublicUrl?: string;
+  /** HMAC secret for EventSub (10–100 chars); generated and saved in the Twitch state file if unset */
+  twitchSecret?: string;
+  twitchStateFile: string;
+  /** seconds between checks of every Twitch channel's live status, to catch missed notifications; 0 disables */
+  twitchSyncInterval: number;
 }
 
 export const defaults: Omit<Config, 'channels' | 'apiKey' | 'publicUrl'> = {
@@ -62,37 +74,9 @@ export const defaults: Omit<Config, 'channels' | 'apiKey' | 'publicUrl'> = {
   stateFile: 'state.json',
   notify: true,
   statsInterval: 60,
+  twitchStateFile: 'twitch-state.json',
+  twitchSyncInterval: 300,
 };
-
-export type EventType =
-  | 'stream_scheduled'
-  | 'stream_rescheduled'
-  | 'stream_live'
-  | 'stream_ended'
-  | 'stream_canceled'
-  | 'video_uploaded';
-
-export interface MonitorEvent {
-  type: EventType;
-  /** when this monitor detected the change */
-  at: string;
-  /** Lichess username the channel belongs to */
-  lichess?: string;
-  channelId: string;
-  channelName: string;
-  videoId: string;
-  title: string;
-  url: string;
-  scheduledStart?: string;
-  actualStart?: string;
-  actualEnd?: string;
-  /** stream was not scheduled in advance (stream_live only) */
-  unscheduled?: boolean;
-  /** seconds between YouTube's reported start and our detection (stream_live only) */
-  detectionDelay?: number;
-  /** already live/scheduled the first time this channel was seen */
-  initial?: boolean;
-}
 
 interface Tracked {
   channelId: string;
@@ -133,10 +117,8 @@ const MAX_PER_FLUSH = 500; // 10 API calls
 
 const log = rootLog.child({ component: 'monitor' });
 const subLog = rootLog.child({ component: 'websub' });
-const httpLog = rootLog.child({ component: 'http' });
 const sweepLog = rootLog.child({ component: 'sweep' });
 const checkLog = rootLog.child({ component: 'checks' });
-const eventLog = rootLog.child({ component: 'events' });
 const stateLog = rootLog.child({ component: 'state' });
 
 /** counters reset at every `stats` line */
@@ -169,16 +151,23 @@ export class Monitor {
   private apiPausedUntil = 0;
   private quotaWarned = false;
   private dirty = false;
-  private server?: Server<undefined>;
   private counters = zeroCounters();
   private startedAt = Date.now();
 
-  constructor(private cfg: Config) {
+  constructor(
+    private cfg: Config,
+    private sink: EventSink,
+  ) {
     this.api = new YouTubeApi(cfg.apiKey);
     this.callbackPath = new URL(cfg.publicUrl).pathname;
   }
 
-  async start() {
+  get path() {
+    return this.callbackPath;
+  }
+
+  /** Loads state and resolves channels. Call before the callback server starts. */
+  async init() {
     log.info('starting', {
       channels_configured: this.cfg.channels.length,
       channels_file: this.cfg.channelsFile,
@@ -190,10 +179,7 @@ export class Monitor {
       upcoming_slow_interval_s: this.cfg.upcomingSlowInterval,
       live_check_interval_s: this.cfg.liveCheckInterval,
       startup_sweep: this.cfg.startupSweep,
-      webhook: !!this.cfg.webhook,
-      notify: this.cfg.notify,
       state_file: this.cfg.stateFile,
-      event_file: this.cfg.eventFile || undefined,
     });
 
     await this.loadState();
@@ -202,16 +188,15 @@ export class Monitor {
     this.state.secret = this.secret;
 
     await this.resolveChannels();
-    if (!this.channels.size) throw new Error('no channels could be resolved');
+    if (!this.channels.size) throw new Error('no YouTube channels could be resolved');
+  }
 
-    this.server = Bun.serve({ port: this.cfg.port, fetch: (req, server) => this.handle(req, server) });
-    httpLog.info('callback server listening', { port: this.server.port, path: this.callbackPath });
-
+  /** Starts subscriptions, checks and the sweep. Call once the callback server is up. */
+  run() {
     for (const id of Object.keys(this.state.tracked)) this.nextCheck.set(id, Date.now());
     setInterval(() => this.flush(), 1000);
     setInterval(() => this.dirty && this.saveState(), 5000);
     if (this.cfg.statsInterval > 0) setInterval(() => this.logStats(), this.cfg.statsInterval * 1000);
-    this.installShutdown();
     this.subscriptionLoop();
     if (this.cfg.startupSweep) this.sweep();
     else sweepLog.info('startup sweep disabled');
@@ -233,13 +218,15 @@ export class Monitor {
     for (const [i, raw] of (this.cfg.channels as unknown[]).entries()) {
       const e = parseConfigEntry(raw);
       if (e.kind === 'invalid') {
+        if ((raw as { type?: unknown } | null)?.type === 'twitch') continue; // the Twitch monitor reports these
         failed++;
         log.warn('invalid channel entry', { input: describeEntry(raw), lichess: e.lichess, reason: e.reason });
         continue;
       }
+      if (e.kind === 'twitch') continue; // handled by the Twitch monitor
       if (e.kind === 'other_type') {
         otherTypes++;
-        log.debug('skipping non-youtube channel entry', { lichess: e.lichess, channel: e.channel, type: e.type });
+        log.warn('skipping channel entry with unsupported type', { lichess: e.lichess, channel: e.channel, type: e.type });
         continue;
       }
       const hit = this.state.resolved[e.channel];
@@ -388,32 +375,7 @@ export class Monitor {
 
   // ---------- callback server ----------
 
-  private async handle(req: Request, server: Server<undefined>): Promise<Response> {
-    const started = performance.now();
-    const url = new URL(req.url);
-    let res: Response;
-    let extra: Fields = {};
-    try {
-      [res, extra] = await this.route(req, url);
-    } catch (e) {
-      httpLog.error('request handler error', { method: req.method, path: url.pathname, ...errFields(e) });
-      res = new Response('error', { status: 500 });
-    }
-    httpLog.debug('http request', {
-      method: req.method,
-      path: url.pathname,
-      status: res.status,
-      remote_addr: server.requestIP(req)?.address,
-      user_agent: req.headers.get('user-agent') ?? undefined,
-      duration_ms: Math.round(performance.now() - started),
-      ...extra,
-    });
-    return res;
-  }
-
-  private async route(req: Request, url: URL): Promise<[Response, Fields]> {
-    if (url.pathname !== this.callbackPath) return [new Response('not found', { status: 404 }), {}];
-
+  route = async (req: Request, url: URL): Promise<[Response, Fields]> => {
     if (req.method === 'GET') {
       const q = url.searchParams;
       const mode = q.get('hub.mode');
@@ -487,7 +449,7 @@ export class Monitor {
     }
 
     return [new Response('method not allowed', { status: 405 }), {}];
-  }
+  };
 
   // ---------- startup sweep ----------
 
@@ -748,67 +710,25 @@ export class Monitor {
   }
 
   private async emit(type: EventType, info: VideoInfo, extra: Partial<MonitorEvent> = {}, logExtra: Fields = {}) {
-    const ev: MonitorEvent = {
-      type,
-      at: new Date().toISOString(),
-      lichess: this.lichess.get(info.channelId),
-      channelId: info.channelId,
-      channelName: info.channelName || this.name(info.channelId),
-      videoId: info.videoId,
-      title: info.title,
-      url: info.url,
-      scheduledStart: info.scheduledStart,
-      actualStart: info.actualStart,
-      actualEnd: info.actualEnd,
-      ...extra,
-    };
-    for (const k of Object.keys(ev) as (keyof MonitorEvent)[]) if (ev[k] === undefined) delete ev[k];
     this.counters.events++;
-
-    eventLog.info(eventMessages[type], {
-      event_type: type,
-      lichess: ev.lichess,
-      channel_id: ev.channelId,
-      channel_name: ev.channelName,
-      video_id: ev.videoId,
-      title: ev.title,
-      url: ev.url,
-      scheduled_start: ev.scheduledStart,
-      actual_start: ev.actualStart,
-      actual_end: ev.actualEnd,
-      unscheduled: ev.unscheduled,
-      detection_delay_s: ev.detectionDelay,
-      initial: ev.initial,
-      ...logExtra,
-    });
-
-    if (this.cfg.eventFile) {
-      try {
-        await appendFile(this.cfg.eventFile, JSON.stringify(ev) + '\n');
-      } catch (e) {
-        eventLog.error('writing event file failed', { file: this.cfg.eventFile, ...errFields(e) });
-      }
-    }
-    if (this.cfg.notify && type === 'stream_live' && !ev.initial) notifyMac(ev.lichess ? `${ev.lichess} is live (${ev.channelName})` : `${ev.channelName} is live`, ev.title);
-    if (this.cfg.webhook) this.postWebhook(ev);
-  }
-
-  private async postWebhook(ev: MonitorEvent) {
-    const started = Date.now();
-    const f = { event_type: ev.type, video_id: ev.videoId };
-    try {
-      const res = await fetch(this.cfg.webhook!, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(ev),
-        signal: AbortSignal.timeout(10_000),
-      });
-      const d = { ...f, status: res.status, duration_ms: Date.now() - started };
-      if (res.ok) eventLog.debug('webhook delivered', d);
-      else eventLog.warn('webhook returned an error status', d);
-    } catch (e) {
-      eventLog.warn('webhook delivery failed', { ...f, duration_ms: Date.now() - started, ...errFields(e) });
-    }
+    await this.sink.emit(
+      {
+        type,
+        platform: 'youtube',
+        at: new Date().toISOString(),
+        lichess: this.lichess.get(info.channelId),
+        channelId: info.channelId,
+        channelName: info.channelName || this.name(info.channelId),
+        videoId: info.videoId,
+        title: info.title,
+        url: info.url,
+        scheduledStart: info.scheduledStart,
+        actualStart: info.actualStart,
+        actualEnd: info.actualEnd,
+        ...extra,
+      },
+      logExtra,
+    );
   }
 
   // ---------- stats ----------
@@ -890,31 +810,13 @@ export class Monitor {
     }
   }
 
-  private installShutdown() {
-    let stopping = false;
-    const stop = async (signal: string) => {
-      if (stopping) return;
-      stopping = true;
-      log.info('shutting down', { signal, uptime_s: Math.round((Date.now() - this.startedAt) / 1000) });
-      this.server?.stop();
-      await this.saveState();
-      process.exit(0);
-    };
-    process.on('SIGINT', () => stop('SIGINT'));
-    process.on('SIGTERM', () => stop('SIGTERM'));
+  /** Saves state; call on shutdown. */
+  async stop() {
+    await this.saveState();
   }
 }
 
 // ---------- helpers ----------
-
-const eventMessages: Record<EventType, string> = {
-  stream_scheduled: 'stream scheduled',
-  stream_rescheduled: 'stream rescheduled',
-  stream_live: 'stream went live',
-  stream_ended: 'stream ended',
-  stream_canceled: 'stream canceled',
-  video_uploaded: 'video uploaded',
-};
 
 function countBy(xs: string[]): Record<string, number> {
   const out: Record<string, number> = {};
@@ -923,12 +825,3 @@ function countBy(xs: string[]): Record<string, number> {
 }
 
 const prefix = (p: string, o: Record<string, number>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [p + k, v]));
-
-function notifyMac(title: string, message: string) {
-  if (process.platform !== 'darwin') return;
-  spawn(
-    'osascript',
-    ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"', '-e', 'end run', title, message],
-    { stdio: 'ignore' },
-  ).on('error', () => {});
-}

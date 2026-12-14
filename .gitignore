@@ -3,6 +3,8 @@ config.json
 channels.json
 state.json
 state.json.tmp
+twitch-state.json
+twitch-state.json.tmp
 events.jsonl
 .env
 

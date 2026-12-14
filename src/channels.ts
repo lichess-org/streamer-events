@@ -1,19 +1,20 @@
-// Parsing of channel entries from the config: { lichess, channel, type } objects whose `channel`
-// is a channel id, @handle or channel URL.
+// Parsing of channel entries from channels.json: { lichess, channel, type } objects.
+// YouTube `channel`: channel id, @handle or channel URL. Twitch `channel`: numeric user id, login or URL.
 
 /** one entry of the config's `channels` list */
 export interface ChannelConfig {
   /** Lichess username of the streamer */
   lichess: string;
-  /** YouTube channel id (UC…), @handle or channel URL */
+  /** YouTube: channel id (UC…), @handle or channel URL. Twitch: numeric user id, login or twitch.tv URL */
   channel: string;
-  /** platform; only "youtube" is monitored, others are skipped */
+  /** "youtube" (default) or "twitch"; other types are skipped */
   type?: string;
 }
 
 export type ConfigEntry =
   | { kind: 'id'; lichess: string; channel: string; channelId: string }
   | { kind: 'handle'; lichess: string; channel: string; handle: string }
+  | { kind: 'twitch'; lichess: string; channel: string; userId?: string; login?: string }
   | { kind: 'other_type'; lichess: string; channel: string; type: string }
   | { kind: 'invalid'; lichess?: string; channel?: string; reason: string };
 
@@ -30,10 +31,32 @@ export function parseConfigEntry(raw: unknown): ConfigEntry {
   if (!lichess) return { kind: 'invalid', channel, reason: 'missing "lichess" username' };
   if (!channel) return { kind: 'invalid', lichess, reason: 'missing "channel"' };
   if (typeof type !== 'string') return { kind: 'invalid', lichess, channel, reason: '"type" must be a string' };
+  if (type.toLowerCase() === 'twitch') {
+    const t = parseTwitch(channel);
+    return 'reason' in t ? { kind: 'invalid', lichess, channel, reason: t.reason } : { kind: 'twitch', lichess, channel, ...t };
+  }
   if (type.toLowerCase() !== 'youtube') return { kind: 'other_type', lichess, channel, type };
   const entry = parseEntry(channel);
   if (entry.kind === 'invalid') return { ...entry, lichess, channel };
   return { ...entry, lichess, channel };
+}
+
+const TWITCH_LOGIN = /^[a-zA-Z0-9_]{1,25}$/;
+
+/** Twitch user id (all digits), login, or twitch.tv/login URL. */
+export function parseTwitch(raw: string): { userId: string } | { login: string } | { reason: string } {
+  let input = raw.trim();
+  if (/^\d+$/.test(input)) return { userId: input };
+  if (/^(https?:\/\/)?((www|m)\.)?twitch\.tv\//i.test(input)) {
+    const path = input.replace(/^(https?:\/\/)?((www|m)\.)?twitch\.tv\//i, '').split(/[/?#]/)[0] ?? '';
+    if (!path || ['videos', 'directory', 'search', 'settings', 'p'].includes(path.toLowerCase()))
+      return { reason: 'not a twitch.tv channel URL' };
+    input = path;
+  } else if (/^https?:\/\//i.test(input) || input.includes('/')) return { reason: 'not a twitch.tv channel URL' };
+  if (input.startsWith('@')) input = input.slice(1);
+  if (!TWITCH_LOGIN.test(input))
+    return { reason: 'Twitch logins are 1–25 letters, numbers and underscores (or use the numeric user id)' };
+  return { login: input.toLowerCase() };
 }
 
 /** short description of an entry for logs and reports */

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// Checks every entry in the channel list (channels.json) against the YouTube Data API and prints a report.
+// Checks every entry in the channel list (channels.json) against the YouTube Data API and the
+// Twitch API, and prints a report.
 //
 // usage: bun validate.ts [config.json] [--json] [--verbose]
 //   --json     machine-readable report on stdout
@@ -11,6 +12,7 @@ import { ApiError, YouTubeApi, type ChannelInfo } from './src/api.ts';
 import { loadConfig } from './src/config.ts';
 import { describeEntry, mapConcurrent, parseConfigEntry } from './src/channels.ts';
 import { setLogLevel } from './src/log.ts';
+import { TwitchApi, TwitchApiError } from './src/twitch-api.ts';
 
 type ProblemCode =
   | 'invalid_format'
@@ -47,15 +49,18 @@ const titles: Record<ProblemCode, string> = {
 interface Result {
   /** 1-based position in the channels list */
   index: number;
-  /** "lichess → channel" */
+  /** "lichess (channel)" */
   input: string;
   lichess?: string;
+  platform?: 'youtube' | 'twitch';
   status: 'ok' | 'error' | 'warning';
   problem?: ProblemCode;
   reason?: string;
   channelId?: string;
   channelName?: string;
   handle?: string;
+  /** Twitch login */
+  login?: string;
   videoCount?: number;
 }
 
@@ -88,8 +93,6 @@ try {
   fatal(msg.includes(configPath) || msg.startsWith('channel list') ? msg : `could not read ${configPath}: ${msg}`);
 }
 if (!cfg.channels.length) fatal(`no channels listed in ${cfg.channelsFile}`);
-if (!cfg.apiKey) fatal('no API key: set apiKey in the config or the YOUTUBE_API_KEY env var');
-
 const api = new YouTubeApi(cfg.apiKey);
 const entries: unknown[] = cfg.channels;
 const results: Result[] = entries.map((raw, i) => ({ index: i + 1, input: describeEntry(raw), status: 'ok' }));
@@ -106,6 +109,9 @@ let handleEntries = 0;
 const firstByKey = new Map<string, Result>();
 const idLookups = new Map<string, Result[]>();
 const handleLookups = new Map<string, Result[]>();
+const twitchIdLookups = new Map<string, Result[]>();
+const twitchLoginLookups = new Map<string, Result[]>();
+const add = (map: Map<string, Result[]>, k: string, r: Result) => map.set(k, [...(map.get(k) ?? []), r]);
 
 for (const [i, raw] of entries.entries()) {
   const r = results[i]!;
@@ -116,20 +122,42 @@ for (const [i, raw] of entries.entries()) {
     continue;
   }
   if (entry.kind === 'other_type') {
-    flag(r, 'other_type', `type "${entry.type}" is not monitored; only "youtube" entries are`);
+    flag(r, 'other_type', `type "${entry.type}" is not supported; use "youtube" or "twitch"`);
     continue;
   }
+  r.platform = entry.kind === 'twitch' ? 'twitch' : 'youtube';
   if (entry.kind === 'handle') handleEntries++;
-  const key = entry.kind === 'id' ? entry.channelId : entry.handle.toLowerCase();
+  const key =
+    entry.kind === 'id' ? `yt:${entry.channelId}`
+    : entry.kind === 'handle' ? `yt:${entry.handle.toLowerCase()}`
+    : entry.userId ? `tw:${entry.userId}`
+    : `tw:@${entry.login}`;
   const first = firstByKey.get(key);
   if (first) {
     flag(r, 'duplicate_entry', `listed again; first listed at #${first.index}`);
     continue;
   }
   firstByKey.set(key, r);
-  const map = entry.kind === 'id' ? idLookups : handleLookups;
-  const k = entry.kind === 'id' ? entry.channelId : entry.handle;
-  map.set(k, [...(map.get(k) ?? []), r]);
+  if (entry.kind === 'id') add(idLookups, entry.channelId, r);
+  else if (entry.kind === 'handle') add(handleLookups, entry.handle, r);
+  else if (entry.userId) add(twitchIdLookups, entry.userId, r);
+  else add(twitchLoginLookups, entry.login!, r);
+}
+
+// entries for a platform without credentials can't be checked
+if (!cfg.apiKey)
+  for (const r of [...idLookups.values(), ...handleLookups.values()].flat())
+    flag(r, 'not_checked', 'no YouTube API key (set apiKey in the config or YOUTUBE_API_KEY)');
+if (!cfg.twitchClientId || !cfg.twitchClientSecret)
+  for (const r of [...twitchIdLookups.values(), ...twitchLoginLookups.values()].flat())
+    flag(r, 'not_checked', 'no Twitch credentials (set twitchClientId and twitchClientSecret, or TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET)');
+if (!cfg.apiKey) {
+  idLookups.clear();
+  handleLookups.clear();
+}
+if (!cfg.twitchClientId || !cfg.twitchClientSecret) {
+  twitchIdLookups.clear();
+  twitchLoginLookups.clear();
 }
 
 // ---------- 2. look up ----------
@@ -198,17 +226,47 @@ await mapConcurrent([...handleLookups], 8, async ([handle, rs]) => {
 });
 if (showProgress) process.stderr.write('\r\x1b[K');
 
+let twitchCalls = 0;
+if (twitchIdLookups.size || twitchLoginLookups.size) {
+  const twitch = new TwitchApi(cfg.twitchClientId!, cfg.twitchClientSecret!);
+  try {
+    await twitch.auth();
+  } catch (e) {
+    if (e instanceof TwitchApiError && [400, 401, 403].includes(e.status))
+      fatal(`Twitch rejected the client credentials (${e.message}). Check twitchClientId and twitchClientSecret.`);
+    throw e;
+  }
+  const rs = [...twitchIdLookups.values(), ...twitchLoginLookups.values()].flat();
+  try {
+    const users = await twitch.users([...twitchIdLookups.keys()], [...twitchLoginLookups.keys()]);
+    const byId = new Map(users.map(u => [u.id, u]));
+    const byLogin = new Map(users.map(u => [u.login.toLowerCase(), u]));
+    const found = (r: Result, u: { id: string; login: string; name: string } | undefined, what: string) => {
+      if (!u) return flag(r, 'not_found', `no Twitch user has this ${what} (mistyped, renamed, banned or deleted)`);
+      r.channelId = u.id;
+      r.channelName = u.name;
+      r.login = u.login;
+    };
+    for (const [id, list] of twitchIdLookups) for (const r of list) found(r, byId.get(id), 'id');
+    for (const [login, list] of twitchLoginLookups) for (const r of list) found(r, byLogin.get(login), 'login');
+  } catch (e) {
+    for (const r of rs) flag(r, 'lookup_failed', (e as Error).message);
+  }
+  twitchCalls = twitch.calls;
+}
+
 // ---------- 3. checks on resolved channels ----------
 
 const firstByChannel = new Map<string, Result>();
 for (const r of results) {
   if (r.status !== 'ok' || !r.channelId) continue;
-  const first = firstByChannel.get(r.channelId);
+  const key = `${r.platform}:${r.channelId}`;
+  const first = firstByChannel.get(key);
   if (first) {
     flag(r, 'duplicate_channel', `same channel as #${first.index} (${first.input})`);
     continue;
   }
-  firstByChannel.set(r.channelId, r);
+  firstByChannel.set(key, r);
   if (r.videoCount === 0) flag(r, 'no_videos', 'the channel has no public videos, so there will be nothing to report until it posts');
 }
 
@@ -222,12 +280,15 @@ const summary = {
   config: configPath,
   channels_file: cfg.channelsFile,
   entries: results.length,
+  youtube_entries: results.filter(r => r.platform === 'youtube').length,
+  twitch_entries: results.filter(r => r.platform === 'twitch').length,
   valid: count('ok'),
   errors: count('error'),
   warnings: count('warning'),
   unique_channels: firstByChannel.size,
   problems_by_type: byProblem,
   api_units_used: api.unitsToday,
+  twitch_api_calls: twitchCalls,
   quota_exhausted: quotaHit,
   duration_ms: Date.now() - started,
 };
@@ -241,16 +302,17 @@ const out: string[] = [];
 const line = (s = '') => out.push(s);
 const row = (label: string, value: string | number) => line(`  ${label.padEnd(20)}${value}`);
 
-line(bold('YouTube channel validation'));
+line(bold('Channel validation'));
 line(dim(`channels: ${cfg.channelsFile}`));
 line();
 line(bold('Summary'));
-row('entries checked', results.length);
+row('entries checked', `${results.length} (${summary.youtube_entries} YouTube, ${summary.twitch_entries} Twitch)`);
 row('valid', green(summary.valid));
 row('errors', summary.errors ? red(summary.errors) : summary.errors);
 row('warnings', summary.warnings ? yellow(summary.warnings) : summary.warnings);
 row('unique channels', summary.unique_channels);
-row('API units used', summary.api_units_used);
+row('YouTube API units', summary.api_units_used);
+if (summary.twitch_entries) row('Twitch API calls', summary.twitch_api_calls);
 if (Object.keys(byProblem).length) {
   line();
   line(bold('Problems by type'));
@@ -276,8 +338,12 @@ if (verbose) {
   if (ok.length) {
     line();
     line(bold(`Valid (${ok.length})`));
-    for (const r of ok)
-      line(`  ${dim(`#${r.index}`.padEnd(width + 1))} ${r.input}  ${dim('→')} ${r.channelName} ${dim(`${r.channelId}${r.handle ? ` ${r.handle}` : ''}, ${r.videoCount ?? '?'} videos`)}`);
+    for (const r of ok) {
+      const detail =
+        r.platform === 'twitch' ? `Twitch ${r.channelId} twitch.tv/${r.login}`
+        : `YouTube ${r.channelId}${r.handle ? ` ${r.handle}` : ''}, ${r.videoCount ?? '?'} videos`;
+      line(`  ${dim(`#${r.index}`.padEnd(width + 1))} ${r.input}  ${dim('→')} ${r.channelName} ${dim(detail)}`);
+    }
   }
 }
 

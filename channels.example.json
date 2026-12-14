@@ -1,4 +1,5 @@
 [
   { "lichess": "example-user", "channel": "UCBJycsmduvYEL83R_U4JriQ", "type": "youtube" },
-  { "lichess": "another-user", "channel": "@NASA", "type": "youtube" }
+  { "lichess": "another-user", "channel": "@NASA", "type": "youtube" },
+  { "lichess": "twitch-user", "channel": "12826", "type": "twitch" }
 ]

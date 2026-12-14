@@ -4,7 +4,7 @@ import { defaults, type Config } from './monitor.ts';
 
 /**
  * Reads the config file and the channel list, and applies defaults and env overrides
- * (YOUTUBE_API_KEY, PUBLIC_URL, WEBSUB_SECRET, PORT, CHANNELS_FILE). Does not check required fields.
+ * (YOUTUBE_API_KEY, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, PUBLIC_URL, WEBSUB_SECRET, PORT, CHANNELS_FILE). Does not check required fields.
  *
  * The channel list is a separate JSON file (`channelsFile`, default channels.json, relative to
  * the config file) holding an array of { lichess, channel, type } entries.
@@ -21,6 +21,8 @@ export async function loadConfig(path: string): Promise<Config> {
     channelsFile,
     channels: await loadChannels(channelsFile),
     apiKey: env.YOUTUBE_API_KEY ?? fileCfg.apiKey ?? '',
+    twitchClientId: env.TWITCH_CLIENT_ID ?? fileCfg.twitchClientId,
+    twitchClientSecret: env.TWITCH_CLIENT_SECRET ?? fileCfg.twitchClientSecret,
     publicUrl: env.PUBLIC_URL ?? fileCfg.publicUrl ?? '',
     ...(env.WEBSUB_SECRET && { secret: env.WEBSUB_SECRET }),
     ...(env.PORT && { port: Number(env.PORT) }),
