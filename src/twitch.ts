@@ -70,6 +70,7 @@ export class TwitchMonitor {
   private startedAt = Date.now();
   private timers: ReturnType<typeof setInterval>[] = [];
   private stopped = false;
+  private syncing = false;
 
   constructor(
     private cfg: Config,
@@ -382,6 +383,17 @@ export class TwitchMonitor {
   // ---------- live status sync ----------
 
   private async syncLive(startup: boolean) {
+    // a slow check (rate-limit waits, many channels) mustn't overlap the next one
+    if (this.syncing) return log.warn('previous live status check still running; skipping this one');
+    this.syncing = true;
+    try {
+      await this.syncLiveOnce(startup);
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private async syncLiveOnce(startup: boolean) {
     const started = Date.now();
     const ids = [...this.channels.keys()];
     const streams = (await this.api.streams(ids)).filter(s => s.type === 'live');
