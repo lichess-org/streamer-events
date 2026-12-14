@@ -14,7 +14,7 @@ const log = rootLog.child({ component: 'main' });
 /** well inside Kubernetes' default 30 s termination grace period */
 const SHUTDOWN_TIMEOUT = 10_000;
 
-process.on('unhandledRejection', e => log.error('unhandled promise rejection', errFields(e)));
+process.on('unhandledRejection', e => log.error('unhandled promise rejection', errFields(e, { stack: true })));
 process.on('uncaughtException', e => {
   log.error('uncaught exception; exiting', errFields(e, { stack: true }));
   process.exit(1);
