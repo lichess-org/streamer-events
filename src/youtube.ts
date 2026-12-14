@@ -190,9 +190,9 @@ export class YouTubeMonitor {
     }
     if (byId.length) {
       try {
-        const chans = await this.api.channelsById([...new Set(byId.map(e => e.id))]);
+        const chans = new Map((await this.api.channelsById([...new Set(byId.map(e => e.id))])).map(c => [c.channelId, c]));
         for (const e of byId) {
-          const ch = chans.find(c => c.channelId === e.id);
+          const ch = chans.get(e.id);
           if (ch) {
             found[e.i] = { lichess: e.lichess, channel: e.channel, ch };
             looked++;
@@ -207,7 +207,8 @@ export class YouTubeMonitor {
         log.error('resolving channel ids failed', { count: byId.length, ...errFields(err) });
       }
     }
-    for (const e of byHandle) {
+    // one call per handle (ids go 50 per call), so a first run with thousands of handles is slow done one by one
+    await mapConcurrent(byHandle, 4, async e => {
       try {
         const ch = await this.api.channelByHandle(e.handle);
         if (ch) {
@@ -221,14 +222,23 @@ export class YouTubeMonitor {
         failed++;
         log.error('resolving handle failed', { lichess: e.lichess, input: e.channel, handle: e.handle, ...errFields(err) });
       }
-    }
+    });
     for (const f of found) if (f && !this.addChannel(f.lichess, f.channel, f.ch)) duplicates++;
+    // drop cached lookups for entries no longer in the list
+    const inputs = new Set(this.entries.map(e => e.channel));
+    let pruned = 0;
+    for (const input of Object.keys(this.state.resolved))
+      if (!inputs.has(input)) {
+        delete this.state.resolved[input];
+        pruned++;
+      }
     log.info('channels resolved', {
       channels: this.channels.size,
       entries_from_cache: cached,
       entries_looked_up: looked,
       failed,
       duplicate_channels: duplicates || undefined,
+      cache_pruned: pruned || undefined,
       api_units: this.api.unitsToday - unitsBefore,
       duration_ms: Date.now() - started,
     });
