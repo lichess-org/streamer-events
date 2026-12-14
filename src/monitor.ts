@@ -100,6 +100,8 @@ interface Tracked {
   state: VideoState;
   scheduledStart?: string;
   wasScheduled: boolean;
+  /** when tracking started (ms); used to drop upcoming streams that have no scheduled start */
+  trackedAt?: number;
 }
 
 interface Sub {
@@ -604,8 +606,13 @@ export class Monitor {
     if (t.state === 'live') {
       delay = this.cfg.liveCheckInterval * 1000;
       phase = 'live';
+    } else if (!t.scheduledStart) {
+      // YouTube normally gives every upcoming stream a scheduled start; without one there is
+      // no fast window to aim for, so poll at the overdue rate instead of every few seconds
+      delay = 5 * 60_000;
+      phase = 'upcoming_no_schedule';
     } else {
-      const until = t.scheduledStart ? Date.parse(t.scheduledStart) - now : 0;
+      const until = Date.parse(t.scheduledStart) - now;
       const window = this.cfg.upcomingFastWindow * 1000;
       if (until > window) {
         delay = Math.min(this.cfg.upcomingSlowInterval * 1000, until - window);
@@ -662,8 +669,13 @@ export class Monitor {
         prev.scheduledStart = info.scheduledStart;
         this.dirty = true;
         await this.emit('stream_rescheduled', info, {}, { previous_scheduled_start: from });
-      } else if (prev.scheduledStart && Date.now() - Date.parse(prev.scheduledStart) > DROP_UPCOMING_AFTER) {
-        checkLog.info('dropping scheduled stream that never started', { ...this.chFields(info.channelId), video_id: info.videoId, scheduled_start: prev.scheduledStart });
+      } else if (Date.now() - this.upcomingSince(prev) > DROP_UPCOMING_AFTER) {
+        checkLog.info('dropping scheduled stream that never started', {
+          ...this.chFields(info.channelId),
+          video_id: info.videoId,
+          scheduled_start: prev.scheduledStart,
+          tracked_since: prev.trackedAt && new Date(prev.trackedAt).toISOString(),
+        });
         delete this.state.tracked[info.videoId];
         this.markSeen(info.videoId);
       }
@@ -681,6 +693,16 @@ export class Monitor {
       await this.finish(info, 'stream_canceled', 'converted_to_video');
     }
     this.schedule(info.videoId);
+  }
+
+  /** scheduled start, or when tracking began if the stream has no scheduled start */
+  private upcomingSince(t: Tracked): number {
+    if (t.scheduledStart) return Date.parse(t.scheduledStart);
+    if (t.trackedAt === undefined) {
+      t.trackedAt = Date.now(); // tracked before trackedAt existed: start counting now
+      this.dirty = true;
+    }
+    return t.trackedAt;
   }
 
   private async vanished(videoId: string) {
@@ -704,6 +726,7 @@ export class Monitor {
       state: info.state,
       scheduledStart: info.scheduledStart,
       wasScheduled,
+      trackedAt: Date.now(),
     };
     this.dirty = true;
     checkLog.debug('tracking stream', { ...this.chFields(info.channelId), video_id: info.videoId, state: info.state });
