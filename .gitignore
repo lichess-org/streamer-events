@@ -4,3 +4,14 @@ state.json
 state.json.tmp
 events.jsonl
 .env
+
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv
+
+# pre-commit
+.pre-commit-config.yaml
