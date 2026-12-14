@@ -1,46 +1,54 @@
-import { readFile, writeFile, appendFile } from 'node:fs/promises';
+import { readFile, writeFile, appendFile, rename } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import {
-  getChannelLive,
-  getRecentVideoIds,
-  getVideo,
-  resolveChannel,
-  type ChannelInfo,
-  type VideoInfo,
-  type VideoState,
-} from './youtube.ts';
+import { randomBytes } from 'node:crypto';
+import { ApiError, YouTubeApi, type ChannelInfo, type VideoInfo, type VideoState } from './api.ts';
+import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
+import { feedVideoIds } from './feed.ts';
 
 export interface Config {
   channels: string[];
-  /** seconds between /live checks per channel; bounds detection delay for unscheduled streams */
-  liveCheckInterval: number;
-  /** seconds between RSS checks per channel; discovers newly scheduled streams and uploads */
-  feedCheckInterval: number;
-  /** seconds between checks of a scheduled stream once inside the window below */
+  /** YouTube Data API v3 key */
+  apiKey: string;
+  /** public HTTPS URL that reaches this process's server; the hub POSTs notifications here */
+  publicUrl: string;
+  /** local port the callback server listens on */
+  port: number;
+  /** HMAC secret for push signatures; generated and saved in the state file if unset */
+  secret?: string;
+  /** subscription lease requested from the hub */
+  leaseSeconds: number;
+  /** seconds between checks of a scheduled stream inside the fast window */
   upcomingFastInterval: number;
-  /** seconds before scheduled start at which fast polling begins */
+  /** seconds before scheduled start at which fast checks begin */
   upcomingFastWindow: number;
-  /** emit video_uploaded events for regular (non-live) uploads */
+  /** seconds between checks of a scheduled stream before the fast window */
+  upcomingSlowInterval: number;
+  /** seconds between checks of a live stream, to detect when it ends */
+  liveCheckInterval: number;
+  /** on startup, read each channel's feed to catch anything missed while not running */
+  startupSweep: boolean;
+  /** emit video_uploaded for regular uploads */
   logUploads: boolean;
   logFile: string;
   stateFile: string;
-  /** macOS notification center alert when a stream goes live */
+  /** macOS notification when a stream goes live */
   notify: boolean;
   /** POST each event as JSON to this URL */
   webhook?: string;
-  concurrency: number;
 }
 
-export const defaults: Omit<Config, 'channels'> = {
-  liveCheckInterval: 30,
-  feedCheckInterval: 300,
-  upcomingFastInterval: 5,
+export const defaults: Omit<Config, 'channels' | 'apiKey' | 'publicUrl'> = {
+  port: 8080,
+  leaseSeconds: 432000,
+  upcomingFastInterval: 10,
   upcomingFastWindow: 600,
+  upcomingSlowInterval: 1800,
+  liveCheckInterval: 120,
+  startupSweep: true,
   logUploads: true,
   logFile: 'events.jsonl',
   stateFile: 'state.json',
   notify: true,
-  concurrency: 4,
 };
 
 export type EventType =
@@ -63,11 +71,11 @@ export interface MonitorEvent {
   scheduledStart?: string;
   actualStart?: string;
   actualEnd?: string;
-  /** stream was not scheduled in advance (only on stream_live) */
+  /** stream was not scheduled in advance (stream_live only) */
   unscheduled?: boolean;
-  /** seconds between YouTube's reported start and our detection (only on stream_live) */
+  /** seconds between YouTube's reported start and our detection (stream_live only) */
   detectionDelay?: number;
-  /** emitted on startup for a stream that was already live/scheduled */
+  /** already live/scheduled the first time this channel was seen */
   initial?: boolean;
 }
 
@@ -79,137 +87,304 @@ interface Tracked {
   wasScheduled: boolean;
 }
 
+interface Sub {
+  /** when we last asked the hub to subscribe (cleared once the hub verifies) */
+  requestedAt?: number;
+  leaseExpiresAt?: number;
+  /** when to renew; randomized so renewals spread out instead of arriving in bursts */
+  renewAt?: number;
+}
+
 interface State {
+  secret?: string;
+  /** config entry (handle, id or URL) -> resolved channel */
+  resolved: Record<string, ChannelInfo>;
+  /** channels whose existing videos have been swept once, so later sweeps report new uploads */
+  swept: string[];
+  subs: Record<string, Sub>;
   tracked: Record<string, Tracked>;
+  /** finished videos (regular uploads, ended or canceled streams); pushes for these are ignored */
   seen: string[];
 }
 
-const SEEN_CAP = 5000;
+const SEEN_CAP = 50_000;
 const DROP_UPCOMING_AFTER = 7 * 24 * 3600_000;
+const VERIFY_TIMEOUT = 10 * 60_000;
+const SUBSCRIBE_GAP = 200; // ms between hub requests
+const QUOTA_WARN = 8000;
+const MAX_PER_FLUSH = 500; // 10 API calls
 
 export class Monitor {
+  private api: YouTubeApi;
   private channels = new Map<string, ChannelInfo>();
-  private state: State = { tracked: {}, seen: [] };
+  private state: State = { resolved: {}, swept: [], subs: {}, tracked: {}, seen: [] };
   private seen = new Set<string>();
-  private nextRun = new Map<string, number>();
-  private running = new Set<string>();
-  /** job keys that have completed at least once; first results are flagged `initial` */
-  private ranOnce = new Set<string>();
+  private secret = '';
+  private callbackPath: string;
+  /** videos to look up on the next flush; value = `initial` flag */
+  private pending = new Map<string, boolean>();
+  private nextCheck = new Map<string, number>();
+  private flushing = false;
+  private apiPausedUntil = 0;
+  private quotaWarned = false;
+  private dirty = false;
 
-  constructor(private cfg: Config) {}
+  constructor(private cfg: Config) {
+    this.api = new YouTubeApi(cfg.apiKey);
+    this.callbackPath = new URL(cfg.publicUrl).pathname;
+  }
 
   async start() {
     await this.loadState();
-    for (const input of this.cfg.channels) {
-      try {
-        const ch = await resolveChannel(input);
-        this.channels.set(ch.channelId, ch);
-        log(`watching ${ch.name} (${ch.channelId})`);
-      } catch (e) {
-        logErr(`${input}: ${(e as Error).message}`);
-      }
-    }
+    this.secret = this.cfg.secret ?? this.state.secret ?? randomBytes(24).toString('hex');
+    this.state.secret = this.secret;
+
+    await this.resolveChannels();
     if (!this.channels.size) throw new Error('no channels could be resolved');
+    log(`watching ${this.channels.size} channels`);
 
-    // stagger initial checks so we don't burst every channel at once
-    let i = 0;
-    const spread = Math.min(this.cfg.liveCheckInterval * 1000, 1000 * this.channels.size) / this.channels.size;
-    for (const id of this.channels.keys()) {
-      this.nextRun.set(`live:${id}`, Date.now() + i * spread);
-      this.nextRun.set(`feed:${id}`, Date.now() + i * spread + 500);
-      i++;
+    Bun.serve({ port: this.cfg.port, fetch: req => this.handle(req) });
+    log(`callback server on :${this.cfg.port}, public URL ${this.cfg.publicUrl}`);
+
+    for (const id of Object.keys(this.state.tracked)) this.nextCheck.set(id, Date.now());
+    setInterval(() => this.flush(), 1000);
+    setInterval(() => this.dirty && this.saveState(), 5000);
+    this.subscriptionLoop();
+    if (this.cfg.startupSweep) this.sweep();
+  }
+
+  // ---------- channels ----------
+
+  private async resolveChannels() {
+    const byId: string[] = [];
+    for (const input of this.cfg.channels) {
+      const cached = this.state.resolved[input];
+      if (cached) this.channels.set(cached.channelId, cached);
+      else if (parseChannelId(input)) byId.push(input);
     }
-    for (const id of Object.keys(this.state.tracked)) this.nextRun.set(`video:${id}`, Date.now());
-
-    setInterval(() => this.tick(), 250);
-  }
-
-  private tick() {
-    const now = Date.now();
-    for (const [key, at] of this.nextRun) {
-      if (this.running.size >= this.cfg.concurrency) break;
-      if (at > now || this.running.has(key)) continue;
-      this.running.add(key);
-      this.nextRun.delete(key);
-      this.run(key, !this.ranOnce.has(key))
-        .catch(e => logErr(`${key}: ${(e as Error).message}`))
-        .finally(() => {
-          this.ranOnce.add(key);
-          this.running.delete(key);
-          if (!this.nextRun.has(key)) {
-            const delay = this.intervalFor(key);
-            if (delay !== undefined) this.nextRun.set(key, Date.now() + delay);
-          }
-        });
+    try {
+      const found = await this.api.channelsById(byId.map(i => parseChannelId(i)!));
+      for (const input of byId) {
+        const ch = found.find(c => c.channelId === parseChannelId(input));
+        if (ch) this.addChannel(input, ch);
+        else logErr(`channel not found: ${input}`);
+      }
+    } catch (e) {
+      logErr(`resolving channel ids: ${(e as Error).message}`);
     }
-  }
-
-  private async run(key: string, initial: boolean) {
-    const [kind, id] = key.split(':') as [string, string];
-    if (kind === 'live') {
-      let info = await getChannelLive(id);
-      if (!info) return;
-      const prev = this.state.tracked[info.videoId];
-      // the /live page sometimes omits broadcast timestamps; the watch page has them
-      if (prev?.state !== info.state && !this.seen.has(info.videoId)) info = (await getVideo(info.videoId)) ?? info;
-      await this.observe(info, initial);
-    } else if (kind === 'feed') {
-      await this.checkFeed(id, initial);
-    } else if (kind === 'video') {
-      const t = this.state.tracked[id];
-      if (!t) return;
-      const info = await getVideo(id);
-      if (info && info.state !== 'unavailable') await this.observe(info, false);
-      else await this.vanished(id, t);
-    }
-  }
-
-  /** ms until the next check for a job, or undefined to stop scheduling it */
-  private intervalFor(key: string): number | undefined {
-    const [kind, id] = key.split(':') as [string, string];
-    if (kind === 'live') return this.cfg.liveCheckInterval * 1000;
-    if (kind === 'feed') return this.cfg.feedCheckInterval * 1000;
-    const t = this.state.tracked[id];
-    if (!t) return;
-    if (t.state === 'live') return this.cfg.liveCheckInterval * 1000;
-    if (t.state !== 'upcoming') return;
-    const fast = this.cfg.upcomingFastInterval * 1000;
-    const until = t.scheduledStart ? Date.parse(t.scheduledStart) - Date.now() : 0;
-    if (until > this.cfg.upcomingFastWindow * 1000)
-      return Math.min(5 * 60_000, until - this.cfg.upcomingFastWindow * 1000);
-    // streams often start late; poll fast for an hour past schedule, then back off
-    if (until < -3600_000) return 60_000;
-    return fast;
-  }
-
-  private async checkFeed(channelId: string, initial: boolean) {
-    const ids = await getRecentVideoIds(channelId);
-    // first time we've ever seen this channel: don't report its back catalogue as new uploads
-    const seeding = initial && !ids.some(id => this.seen.has(id) || this.state.tracked[id]);
-    for (const id of ids) {
-      if (this.seen.has(id) || this.state.tracked[id]) continue;
-      const info = await getVideo(id);
-      if (!info) continue;
-      if (info.state === 'upcoming' || info.state === 'live') await this.observe(info, initial);
-      else {
-        this.markSeen(id);
-        if (!seeding && info.state === 'video' && this.cfg.logUploads) await this.emit('video_uploaded', info);
+    for (const input of this.cfg.channels) {
+      if (this.state.resolved[input] || parseChannelId(input)) continue;
+      const handle = parseHandle(input);
+      if (!handle) {
+        logErr(`not a channel id, @handle or channel URL: ${input}`);
+        continue;
+      }
+      try {
+        const ch = await this.api.channelByHandle(handle);
+        if (ch) this.addChannel(input, ch);
+        else logErr(`channel not found: ${input}`);
+      } catch (e) {
+        logErr(`resolving ${input}: ${(e as Error).message}`);
       }
     }
     await this.saveState();
   }
 
+  private addChannel(input: string, ch: ChannelInfo) {
+    this.state.resolved[input] = ch;
+    this.channels.set(ch.channelId, ch);
+  }
+
+  // ---------- subscriptions ----------
+
+  private async subscriptionLoop() {
+    // channels removed from the config
+    for (const id of Object.keys(this.state.subs)) {
+      if (this.channels.has(id)) continue;
+      await this.hub('unsubscribe', id);
+      delete this.state.subs[id];
+      this.dirty = true;
+    }
+    for (;;) {
+      const now = Date.now();
+      const due = [...this.channels.keys()].filter(id => {
+        const s = this.state.subs[id];
+        if (s?.requestedAt && now - s.requestedAt < VERIFY_TIMEOUT) return false; // awaiting verification
+        if (s?.requestedAt) logErr(`hub never verified subscription for ${this.name(id)}, retrying`);
+        return !s?.renewAt || s.renewAt <= now;
+      });
+      for (const id of due) {
+        await this.hub('subscribe', id);
+        await Bun.sleep(SUBSCRIBE_GAP);
+      }
+      await Bun.sleep(30_000);
+    }
+  }
+
+  private async hub(mode: 'subscribe' | 'unsubscribe', channelId: string) {
+    try {
+      await requestSubscription({
+        mode,
+        channelId,
+        callback: this.cfg.publicUrl,
+        secret: this.secret,
+        leaseSeconds: this.cfg.leaseSeconds,
+      });
+      if (mode === 'subscribe') {
+        this.state.subs[channelId] = { ...this.state.subs[channelId], requestedAt: Date.now() };
+        this.dirty = true;
+      }
+    } catch (e) {
+      logErr(`${this.name(channelId)}: ${(e as Error).message}`);
+    }
+  }
+
+  // ---------- callback server ----------
+
+  private async handle(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname !== this.callbackPath) return new Response('not found', { status: 404 });
+
+    if (req.method === 'GET') {
+      const q = url.searchParams;
+      const mode = q.get('hub.mode');
+      const channelId = channelFromTopic(q.get('hub.topic'));
+      const challenge = q.get('hub.challenge') ?? '';
+      if (mode === 'subscribe' && channelId && this.channels.has(channelId)) {
+        const lease = Number(q.get('hub.lease_seconds') ?? this.cfg.leaseSeconds) * 1000;
+        const now = Date.now();
+        this.state.subs[channelId] = {
+          leaseExpiresAt: now + lease,
+          renewAt: now + lease * (0.6 + Math.random() * 0.25),
+        };
+        this.dirty = true;
+        return new Response(challenge);
+      }
+      if (mode === 'unsubscribe' && channelId && !this.channels.has(channelId)) return new Response(challenge);
+      if (mode === 'denied') {
+        logErr(`hub denied subscription for ${channelId}: ${q.get('hub.reason') ?? ''}`);
+        return new Response('ok');
+      }
+      return new Response('unknown topic', { status: 404 });
+    }
+
+    if (req.method === 'POST') {
+      const body = Buffer.from(await req.arrayBuffer());
+      // per the spec, acknowledge with 2xx even when the signature is wrong, but ignore the content
+      if (!verifySignature(this.secret, body, req.headers.get('x-hub-signature'))) {
+        logErr('ignored a push with a missing or invalid signature');
+        return new Response(null, { status: 204 });
+      }
+      for (const e of parsePush(body.toString('utf8'))) {
+        if (!this.channels.has(e.channelId)) continue;
+        if (this.seen.has(e.videoId) && !this.state.tracked[e.videoId]) continue; // finished; title edits etc.
+        this.pending.set(e.videoId, false);
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    return new Response('method not allowed', { status: 405 });
+  }
+
+  // ---------- startup sweep ----------
+
+  private async sweep() {
+    const swept = new Set(this.state.swept);
+    const ids = [...this.channels.keys()];
+    let n = 0;
+    await mapConcurrent(ids, 4, async channelId => {
+      try {
+        const videoIds = await feedVideoIds(channelId);
+        const initial = !swept.has(channelId);
+        for (const v of videoIds)
+          if (!this.seen.has(v) && !this.state.tracked[v] && !this.pending.has(v)) this.pending.set(v, initial);
+        swept.add(channelId);
+      } catch (e) {
+        logErr((e as Error).message);
+      }
+      if (++n % 500 === 0) log(`swept ${n}/${ids.length} feeds`);
+    });
+    this.state.swept = [...swept];
+    this.dirty = true;
+    log(`startup sweep done (${ids.length} feeds)`);
+  }
+
+  // ---------- batched video checks ----------
+
+  private async flush() {
+    if (this.flushing || Date.now() < this.apiPausedUntil) return;
+    const now = Date.now();
+    // due checks of tracked streams first, so a large backlog (e.g. the first sweep) never delays them
+    const batch = new Map<string, boolean>();
+    for (const [id, at] of this.nextCheck) if (at <= now) batch.set(id, false);
+    for (const [id, initial] of this.pending) {
+      if (batch.size >= MAX_PER_FLUSH) break;
+      if (!batch.has(id)) batch.set(id, initial);
+    }
+    if (!batch.size) return;
+
+    this.flushing = true;
+    try {
+      const found = await this.api.videos([...batch.keys()]);
+      for (const id of batch.keys()) this.pending.delete(id);
+      for (const [id, initial] of batch) {
+        const info = found.get(id);
+        if (info) await this.observe(info, initial);
+        else if (this.state.tracked[id]) await this.vanished(id);
+        else this.markSeen(id); // private or deleted before we ever saw it
+      }
+      this.checkQuota();
+    } catch (e) {
+      if (e instanceof ApiError && e.quotaExceeded) {
+        this.apiPausedUntil = Date.now() + 30 * 60_000;
+        logErr('API quota exceeded; pausing video checks for 30 minutes');
+      } else {
+        logErr(`video check: ${(e as Error).message}`);
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private checkQuota() {
+    if (this.api.unitsToday < QUOTA_WARN) this.quotaWarned = false;
+    else if (!this.quotaWarned) {
+      this.quotaWarned = true;
+      logErr(`${this.api.unitsToday} API units used today (default quota is 10,000)`);
+    }
+  }
+
+  private schedule(videoId: string) {
+    const t = this.state.tracked[videoId];
+    if (!t) return this.nextCheck.delete(videoId);
+    const now = Date.now();
+    let delay: number;
+    if (t.state === 'live') delay = this.cfg.liveCheckInterval * 1000;
+    else {
+      const until = t.scheduledStart ? Date.parse(t.scheduledStart) - now : 0;
+      const window = this.cfg.upcomingFastWindow * 1000;
+      if (until > window) delay = Math.min(this.cfg.upcomingSlowInterval * 1000, until - window);
+      else if (until > -3600_000) delay = this.cfg.upcomingFastInterval * 1000; // streams often start late
+      else delay = 5 * 60_000;
+    }
+    this.nextCheck.set(videoId, now + delay);
+  }
+
+  // ---------- state transitions ----------
+
   private async observe(info: VideoInfo, initial: boolean) {
     const prev = this.state.tracked[info.videoId];
 
     if (!prev) {
-      if (this.seen.has(info.videoId)) return; // already finished with this one
       if (info.state === 'upcoming') {
         this.track(info, true);
-        await this.emit('stream_scheduled', info, { initial });
+        await this.emit('stream_scheduled', info, initial ? { initial } : {});
       } else if (info.state === 'live') {
         this.track(info, false);
         await this.emitLive(info, true, initial);
+      } else {
+        this.markSeen(info.videoId);
+        if (info.state === 'video' && !initial && this.cfg.logUploads) await this.emit('video_uploaded', info);
       }
       return;
     }
@@ -217,39 +392,35 @@ export class Monitor {
     if (prev.state === 'upcoming' && info.state === 'upcoming') {
       if (info.scheduledStart && info.scheduledStart !== prev.scheduledStart) {
         prev.scheduledStart = info.scheduledStart;
+        this.dirty = true;
         await this.emit('stream_rescheduled', info);
-        this.reschedule(info.videoId);
+      } else if (prev.scheduledStart && Date.now() - Date.parse(prev.scheduledStart) > DROP_UPCOMING_AFTER) {
+        delete this.state.tracked[info.videoId];
+        this.markSeen(info.videoId);
       }
     } else if (prev.state === 'upcoming' && info.state === 'live') {
       prev.state = 'live';
+      this.dirty = true;
       await this.emitLive(info, !prev.wasScheduled, false);
-      this.reschedule(info.videoId);
     } else if (prev.state === 'upcoming' && info.state === 'ended') {
-      // went live and ended between checks
-      await this.emitLive(info, false, false);
+      await this.emitLive(info, false, false); // went live and ended between checks
       await this.finish(info, 'stream_ended');
     } else if (prev.state === 'live' && info.state !== 'live') {
       await this.finish(info, 'stream_ended');
     } else if (prev.state === 'upcoming' && info.state === 'video') {
       await this.finish(info, 'stream_canceled');
     }
-
-    if (prev.state === 'upcoming' && prev.scheduledStart &&
-        Date.now() - Date.parse(prev.scheduledStart) > DROP_UPCOMING_AFTER) {
-      delete this.state.tracked[info.videoId];
-      this.markSeen(info.videoId);
-    }
-    await this.saveState();
+    this.schedule(info.videoId);
   }
 
-  private async vanished(videoId: string, t: Tracked) {
-    const ch = this.channels.get(t.channelId);
+  private async vanished(videoId: string) {
+    const t = this.state.tracked[videoId]!;
     const info: VideoInfo = {
       videoId,
       channelId: t.channelId,
-      channelName: ch?.name ?? '',
+      channelName: this.name(t.channelId),
       title: t.title,
-      state: 'unavailable',
+      state: 'video',
       scheduledStart: t.scheduledStart,
       url: `https://www.youtube.com/watch?v=${videoId}`,
     };
@@ -264,32 +435,21 @@ export class Monitor {
       scheduledStart: info.scheduledStart,
       wasScheduled,
     };
-    this.reschedule(info.videoId);
-  }
-
-  private reschedule(videoId: string) {
-    const key = `video:${videoId}`;
-    if (this.running.has(key)) {
-      this.nextRun.delete(key); // let tick's finally recompute
-      return;
-    }
-    const delay = this.intervalFor(key);
-    if (delay === undefined) this.nextRun.delete(key);
-    else this.nextRun.set(key, Date.now() + delay);
+    this.dirty = true;
+    this.schedule(info.videoId);
   }
 
   private async finish(info: VideoInfo, type: EventType) {
     delete this.state.tracked[info.videoId];
-    this.nextRun.delete(`video:${info.videoId}`);
+    this.nextCheck.delete(info.videoId);
     this.markSeen(info.videoId);
     await this.emit(type, info);
-    await this.saveState();
   }
 
   private async emitLive(info: VideoInfo, unscheduled: boolean, initial: boolean) {
+    if (initial) return this.emit('stream_live', info, { initial });
     const delay = info.actualStart ? Math.round((Date.now() - Date.parse(info.actualStart)) / 1000) : undefined;
-    // on startup we can't know whether an in-progress stream was scheduled
-    await this.emit('stream_live', info, initial ? { initial } : { unscheduled, detectionDelay: delay });
+    await this.emit('stream_live', info, { unscheduled, detectionDelay: delay });
   }
 
   private async emit(type: EventType, info: VideoInfo, extra: Partial<MonitorEvent> = {}) {
@@ -297,7 +457,7 @@ export class Monitor {
       type,
       at: new Date().toISOString(),
       channelId: info.channelId,
-      channelName: info.channelName || this.channels.get(info.channelId)?.name || '',
+      channelName: info.channelName || this.name(info.channelId),
       videoId: info.videoId,
       title: info.title,
       url: info.url,
@@ -319,23 +479,55 @@ export class Monitor {
       }).catch(e => logErr(`webhook: ${e.message}`));
   }
 
+  // ---------- persistence ----------
+
   private markSeen(id: string) {
     if (this.seen.has(id)) return;
     this.seen.add(id);
     this.state.seen.push(id);
     if (this.state.seen.length > SEEN_CAP) this.seen.delete(this.state.seen.shift()!);
+    this.dirty = true;
+  }
+
+  private name(channelId: string) {
+    return this.channels.get(channelId)?.name ?? channelId;
   }
 
   private async loadState() {
     try {
-      this.state = JSON.parse(await readFile(this.cfg.stateFile, 'utf8'));
+      this.state = { ...this.state, ...JSON.parse(await readFile(this.cfg.stateFile, 'utf8')) };
       this.seen = new Set(this.state.seen);
-    } catch {}
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
   }
 
   private async saveState() {
-    await writeFile(this.cfg.stateFile, JSON.stringify(this.state));
+    this.dirty = false;
+    const tmp = `${this.cfg.stateFile}.tmp`;
+    await writeFile(tmp, JSON.stringify(this.state));
+    await rename(tmp, this.cfg.stateFile);
   }
+}
+
+// ---------- helpers ----------
+
+function parseChannelId(input: string): string | undefined {
+  return input.match(/(?:^|\/channel\/)(UC[\w-]{22})(?:$|[/?#])/)?.[1];
+}
+
+function parseHandle(input: string): string | undefined {
+  const m = input.match(/^@?([\w.-]{3,30})$/) ?? input.match(/youtube\.com\/@([\w.-]{3,30})/);
+  return m ? `@${m[1]}` : undefined;
+}
+
+async function mapConcurrent<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (i < items.length) await fn(items[i++]!);
+    }),
+  );
 }
 
 const icons: Record<EventType, string> = {

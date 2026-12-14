@@ -1,12 +1,16 @@
 {
   "channels": ["@NASA", "@LofiGirl", "UCBJycsmduvYEL83R_U4JriQ"],
-  "liveCheckInterval": 30,
-  "feedCheckInterval": 300,
-  "upcomingFastInterval": 5,
+  "apiKey": "",
+  "publicUrl": "https://your-host.example.com/websub",
+  "port": 8080,
+  "leaseSeconds": 432000,
+  "upcomingFastInterval": 10,
   "upcomingFastWindow": 600,
+  "upcomingSlowInterval": 1800,
+  "liveCheckInterval": 120,
+  "startupSweep": true,
   "logUploads": true,
   "logFile": "events.jsonl",
   "stateFile": "state.json",
-  "notify": true,
-  "concurrency": 4
+  "notify": true
 }

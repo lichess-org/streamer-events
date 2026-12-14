@@ -1,4 +1,6 @@
 node_modules
 config.json
 state.json
+state.json.tmp
 events.jsonl
+.env
