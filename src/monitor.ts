@@ -85,7 +85,7 @@ interface Tracked {
   scheduledStart?: string;
   wasScheduled: boolean;
   /** when tracking started (ms); used to drop upcoming streams that have no scheduled start */
-  trackedAt?: number;
+  trackedAt: number;
 }
 
 interface Sub {
@@ -132,6 +132,7 @@ const zeroCounters = () => ({
   hub_errors: 0,
   video_lookups: 0,
   api_errors: 0,
+  stale_upcoming_skipped: 0,
   events: 0,
 });
 
@@ -612,7 +613,12 @@ export class Monitor {
     });
 
     if (!prev) {
-      if (info.state === 'upcoming') {
+      if (info.state === 'upcoming' && this.isStale(info, initial)) {
+        // e.g. a broadcast created years ago that never ran but is still listed as upcoming
+        this.counters.stale_upcoming_skipped++;
+        checkLog.debug('ignored stale upcoming stream', { ...this.chFields(info.channelId), video_id: info.videoId, scheduled_start: info.scheduledStart, initial });
+        this.markSeen(info.videoId);
+      } else if (info.state === 'upcoming') {
         this.track(info, true);
         await this.emit('stream_scheduled', info, initial ? { initial } : {});
       } else if (info.state === 'live') {
@@ -657,14 +663,18 @@ export class Monitor {
     this.schedule(info.videoId);
   }
 
+  /**
+   * An upcoming stream not worth tracking: its scheduled start is long past, or it has no scheduled
+   * start and was found by the startup sweep rather than announced by a push.
+   */
+  private isStale(info: VideoInfo, initial: boolean): boolean {
+    if (info.scheduledStart) return Date.now() - Date.parse(info.scheduledStart) > DROP_UPCOMING_AFTER;
+    return initial;
+  }
+
   /** scheduled start, or when tracking began if the stream has no scheduled start */
   private upcomingSince(t: Tracked): number {
-    if (t.scheduledStart) return Date.parse(t.scheduledStart);
-    if (t.trackedAt === undefined) {
-      t.trackedAt = Date.now(); // tracked before trackedAt existed: start counting now
-      this.dirty = true;
-    }
-    return t.trackedAt;
+    return t.scheduledStart ? Date.parse(t.scheduledStart) : (t.trackedAt ?? 0); // absent in older state files
   }
 
   private async vanished(videoId: string) {
