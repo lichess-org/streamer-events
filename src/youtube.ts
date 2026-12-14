@@ -42,6 +42,7 @@ interface State {
 }
 
 const SEEN_CAP = 50_000;
+const SEEN_TRIM = 1_000;
 const DROP_UPCOMING_AFTER = 7 * 24 * 3600_000;
 // the hub verified 90% of subscriptions within 15 min and all within 25 min on a 2,300-channel run
 const VERIFY_TIMEOUT = 30 * 60_000;
@@ -758,7 +759,9 @@ export class YouTubeMonitor {
     if (this.seen.has(id)) return;
     this.seen.add(id);
     this.state.seen.push(id);
-    if (this.state.seen.length > SEEN_CAP) this.seen.delete(this.state.seen.shift()!);
+    // trim in chunks: shifting one id off a 50k array on every call is O(n) each time
+    if (this.state.seen.length > SEEN_CAP + SEEN_TRIM)
+      for (const old of this.state.seen.splice(0, this.state.seen.length - SEEN_CAP)) this.seen.delete(old);
     this.store.dirty = true;
   }
 
