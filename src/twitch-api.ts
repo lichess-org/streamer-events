@@ -1,7 +1,7 @@
 // Twitch Helix API client using an app access token (client credentials).
 // Rate limit: 800 points/minute per app; every call here costs 1 point.
 
-import { rootLog } from './log.ts';
+import { errFields, rootLog } from './log.ts';
 import { ms, UA } from './util.ts';
 
 const log = rootLog.child({ component: 'twitch_api' });
@@ -113,7 +113,7 @@ export class TwitchApi {
         signal: AbortSignal.timeout(20_000),
       });
     } catch (e) {
-      log.warn('api request failed', { endpoint, duration_ms: ms(started), error: (e as Error).message });
+      log.warn('api request failed', { endpoint, duration_ms: ms(started), ...errFields(e) });
       throw e;
     }
 

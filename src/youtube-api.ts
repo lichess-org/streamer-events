@@ -1,6 +1,6 @@
 // YouTube Data API v3 client. Every request costs 1 quota unit (default quota: 10,000/day).
 
-import { rootLog } from './log.ts';
+import { errFields, rootLog } from './log.ts';
 import { ms, UA } from './util.ts';
 
 const log = rootLog.child({ component: 'youtube_api' });
@@ -106,7 +106,7 @@ export class YouTubeApi {
     try {
       res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) });
     } catch (e) {
-      log.warn('api request failed', { endpoint: path, ids, duration_ms: ms(started), error: (e as Error).message });
+      log.warn('api request failed', { endpoint: path, ids, duration_ms: ms(started), ...errFields(e) });
       throw e;
     }
     const body: any = await res.json().catch(() => ({}));
