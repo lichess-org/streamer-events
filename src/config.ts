@@ -33,6 +33,10 @@ export interface Config {
   stateFile: string;
   /** POST each event as JSON to this URL */
   webhook?: string;
+  /** publish each event to these NATS servers (comma-separated nats:// URLs) */
+  natsUrl?: string;
+  /** NATS subjects are `<natsSubject>.<platform>.<type>`, e.g. streamer-events.youtube.stream_live */
+  natsSubject: string;
   /** seconds between `stats` log lines; 0 disables */
   statsInterval: number;
 
@@ -75,6 +79,8 @@ export const envVars = {
   TWITCH_SYNC_INTERVAL: '300',
   STATS_INTERVAL: '60',
   WEBHOOK: '',
+  NATS_URL: '',
+  NATS_SUBJECT: 'streamer-events',
 } as const;
 type Var = keyof typeof envVars;
 
@@ -126,6 +132,8 @@ export async function loadConfig(env: Env = process.env): Promise<Config> {
     twitchSyncInterval: int('TWITCH_SYNC_INTERVAL'),
     statsInterval: int('STATS_INTERVAL'),
     webhook: opt('WEBHOOK'),
+    natsUrl: opt('NATS_URL'),
+    natsSubject: str('NATS_SUBJECT'),
   };
   if (errors.length) throw new Error(`invalid environment: ${errors.join('; ')}`);
 

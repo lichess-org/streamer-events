@@ -1,0 +1,77 @@
+// Publishes events to NATS (core, fire-and-forget) on `<prefix>.<platform>.<type>`,
+// e.g. streamer-events.youtube.stream_live. The payload is the event as JSON, the same shape as the webhook body.
+
+import { connect, type NatsConnection } from '@nats-io/transport-node';
+import { errFields, rootLog } from './log.ts';
+import type { MonitorEvent } from './events.ts';
+
+const log = rootLog.child({ component: 'nats' });
+
+export class NatsPublisher {
+  private nc?: NatsConnection;
+  /** resolves once the first connection is up; publishes made before then wait on it */
+  private ready: Promise<NatsConnection | undefined>;
+
+  constructor(
+    private url: string,
+    private prefix: string,
+  ) {
+    // Doesn't hold up startup: keeps trying in the background until the server answers, then reconnects forever.
+    // While disconnected, the client buffers publishes (8 MiB) and sends them on reconnect.
+    this.ready = connect({
+      servers: url.split(',').map(s => s.trim()),
+      name: 'streamer-events',
+      waitOnFirstConnect: true,
+      maxReconnectAttempts: -1,
+    }).then(
+      nc => {
+        this.nc = nc;
+        log.info('connected', { server: nc.getServer() });
+        this.watch(nc);
+        return nc;
+      },
+      e => {
+        log.error('could not connect; events will not be published', { url, ...errFields(e) });
+        return undefined;
+      },
+    );
+  }
+
+  subject(ev: MonitorEvent): string {
+    return `${this.prefix}.${ev.platform}.${ev.type}`;
+  }
+
+  publish(ev: MonitorEvent) {
+    const subject = this.subject(ev);
+    const send = (nc: NatsConnection | undefined) => {
+      if (!nc) return;
+      try {
+        nc.publish(subject, JSON.stringify(ev));
+        log.debug('published', { subject });
+      } catch (e) {
+        log.warn('publish failed', { subject, ...errFields(e) });
+      }
+    };
+    if (this.nc) send(this.nc);
+    else void this.ready.then(send);
+  }
+
+  /** Sends anything buffered and closes the connection. */
+  async close() {
+    const nc = this.nc;
+    if (!nc || nc.isClosed()) return;
+    try {
+      await nc.drain();
+    } catch (e) {
+      log.warn('drain failed', errFields(e));
+    }
+  }
+
+  private async watch(nc: NatsConnection) {
+    for await (const s of nc.status()) {
+      if (s.type === 'disconnect') log.warn('disconnected', { server: s.server });
+      else if (s.type === 'reconnect') log.info('reconnected', { server: s.server });
+      else if (s.type === 'error') log.warn('server error', { error: String(s.error) });
+    }
+  }
+}

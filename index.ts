@@ -54,6 +54,7 @@ log.info('starting', {
   skipped_entries: lists.skipped.length,
   port: cfg.port,
   webhook: !!cfg.webhook,
+  nats: cfg.natsUrl ? `${cfg.natsUrl} ${cfg.natsSubject}.>` : undefined,
   event_file: cfg.eventFile || undefined,
 });
 
@@ -87,6 +88,7 @@ try {
     log.info('shutting down', { signal, uptime_s: Math.round((Date.now() - startedAt) / 1000) });
     server.stop();
     await Promise.all([youtube?.stop(), twitch?.stop()]);
+    await sink.close();
     process.exit(0);
   };
   process.on('SIGINT', () => stop('SIGINT'));

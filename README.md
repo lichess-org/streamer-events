@@ -124,7 +124,7 @@ So Twitch streams are usually detected within seconds of going live, and at the 
 | `stream_canceled`    | a scheduled stream is deleted, made private, or turned into a regular video (YouTube) |
 | `video_uploaded`     | a regular video is published (YouTube)            |
 
-Every event has `platform` (`youtube` or `twitch`), the streamer's Lichess username in `lichess`, and `channelId` and `channelName` (for Twitch, the user id and display name). YouTube events have `videoId`. Twitch events have `streamId`, `login` and `category` (e.g. `Chess`). Each event is logged (see below) and appended to `events.jsonl` (`EVENT_FILE`). When `WEBHOOK` is set, every event is POSTed to that URL. A `stream_live` event includes `actualStart`, which is the platform's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true`.
+Every event has `platform` (`youtube` or `twitch`), the streamer's Lichess username in `lichess`, and `channelId` and `channelName` (for Twitch, the user id and display name). YouTube events have `videoId`. Twitch events have `streamId`, `login` and `category` (e.g. `Chess`). Each event is logged (see below) and appended to `events.jsonl` (`EVENT_FILE`). When `WEBHOOK` is set, every event is POSTed to that URL. When `NATS_URL` is set, every event is also published to NATS, with the same JSON body, on `streamer-events.<platform>.<type>` (prefix from `NATS_SUBJECT`): subscribe to `streamer-events.*.stream_live` for go-lives only. It's core NATS, so only subscribers connected at the time get it. The monitor doesn't wait for NATS at startup: events from before the first connection, or during a reconnect, are buffered and sent once it's up. A `stream_live` event includes `actualStart`, which is the platform's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true`.
 
 ## YouTube quota
 
@@ -143,7 +143,7 @@ Logs go to stdout, one JSON object per line, so Loki can ingest them as is (thro
 - Every line has `ts`, `level`, `msg`, `service` and `component`. Keys are snake_case. Durations are `duration_ms`.
 - The API key, the Twitch client secret and access token, and both signing secrets are never logged.
 
-**Components:** `main`, `http`, `events`, `state`; for YouTube `youtube`, `youtube_api`, `websub`, `sweep`, `checks`; for Twitch `twitch`, `twitch_api`, `eventsub`.
+**Components:** `main`, `http`, `events`, `state`, `nats`; for YouTube `youtube`, `youtube_api`, `websub`, `sweep`, `checks`; for Twitch `twitch`, `twitch_api`, `eventsub`.
 
 **Stats:** every `STATS_INTERVAL` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`. Twitch logs its own `stats` line (`component="twitch"`) with `channels`, `live`, `subscriptions` vs `subscriptions_expected`, `api_calls_total`, and counters for `notifications`, `notifications_rejected`, `verifications`, `revocations` and `events`.
 

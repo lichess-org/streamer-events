@@ -1,8 +1,9 @@
 // Event output shared by the YouTube and Twitch monitors: a log line, a line in the event file,
-// and an optional webhook POST.
+// an optional webhook POST and an optional NATS message.
 
 import { appendFile } from 'node:fs/promises';
 import { errFields, rootLog, type Fields } from './log.ts';
+import { NatsPublisher } from './nats.ts';
 
 export type Platform = 'youtube' | 'twitch';
 
@@ -51,6 +52,10 @@ export interface SinkConfig {
   eventFile: string;
   /** POST each event as JSON to this URL */
   webhook?: string;
+  /** publish each event to these NATS servers (comma-separated) */
+  natsUrl?: string;
+  /** NATS subjects are `<natsSubject>.<platform>.<type>` */
+  natsSubject: string;
 }
 
 const log = rootLog.child({ component: 'events' });
@@ -65,7 +70,16 @@ const messages: Record<EventType, string> = {
 };
 
 export class EventSink {
-  constructor(private cfg: SinkConfig) {}
+  private nats?: NatsPublisher;
+
+  constructor(private cfg: SinkConfig) {
+    if (cfg.natsUrl) this.nats = new NatsPublisher(cfg.natsUrl, cfg.natsSubject);
+  }
+
+  /** Flushes and closes the NATS connection. */
+  async close() {
+    await this.nats?.close();
+  }
 
   /** Undefined fields are left out of every output (JSON.stringify and the logger drop them). */
   async emit(ev: MonitorEvent, logExtra: Fields = {}) {
@@ -98,6 +112,7 @@ export class EventSink {
       }
     }
     if (this.cfg.webhook) this.postWebhook(ev);
+    this.nats?.publish(ev);
   }
 
   private async postWebhook(ev: MonitorEvent) {
