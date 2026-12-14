@@ -6,8 +6,9 @@ import { startServer, type Route } from './src/server.ts';
 import { loadConfig, type Config } from './src/config.ts';
 import { splitChannels } from './src/channels.ts';
 import { errFields, rootLog, setLogLevel } from './src/log.ts';
+import { defaultConfigPath } from './src/util.ts';
 
-// usage: bun index.ts [config.json]
+// usage: bun index.ts [config.json]   (default: $STREAMER_EVENTS_CONFIG, else config.json)
 // The channel list is read from channels.json (or `channelsFile` in the config).
 // Env vars override the config file: YOUTUBE_API_KEY, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET,
 // PUBLIC_URL, WEBSUB_SECRET, PORT, CHANNELS_FILE, LOG_LEVEL.
@@ -19,7 +20,7 @@ process.on('uncaughtException', e => {
   process.exit(1);
 });
 
-const configPath = process.argv[2] ?? 'config.json';
+const configPath = process.argv[2] ?? defaultConfigPath();
 let cfg: Config;
 try {
   cfg = await loadConfig(configPath);

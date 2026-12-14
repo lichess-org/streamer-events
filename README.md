@@ -63,6 +63,16 @@ This looks up every entry in `channels.json` and prints a report: a summary, cou
 
 The exit code is 0 when there are no errors (warnings are allowed), 1 when any entry has an error, and 2 when the check couldn't run, for example because the API key or Twitch credentials are invalid. Validation costs the same YouTube quota as the monitor's first lookup: 1 unit per 50 ids, plus 1 per handle. Twitch lookups take 1 call per 100 channels.
 
+### Checking the credentials
+
+```bash
+devenv shell -- check-keys            # or: bun check-keys.ts [config.json]
+```
+
+This checks that the YouTube API key and the Twitch client id and secret work, without looking at the channels. A platform is checked when it has credentials or channels in `channels.json`. For YouTube it makes one `videos.list` call (1 quota unit). For Twitch it requests an app access token, which costs nothing. Each platform's result is `ok`, `quota_exceeded` (the key works but today's quota is used up), `missing`, `invalid`, `api_error` or `unreachable`, with the platform's own error message. The credentials themselves are never printed.
+
+`--json` prints the result as JSON. The exit code is 0 when every checked credential works (including a used-up quota), 1 when any is missing, rejected or couldn't be checked, and 2 when the config couldn't be read.
+
 ### Container image and deployment
 
 `Dockerfile` builds an image that runs `bun /app/index.ts /etc/streamer-events/config.json` as uid 1000, with `/data` as the working directory, so relative `stateFile`, `twitchStateFile` and `eventFile` land on the volume mounted there. The `image` workflow pushes `registry.lichess.ovh/streamer-events:main` for every push to `main`, and `X.Y.Z`, `X.Y` and `latest` for each `vX.Y.Z` tag; it needs the repo secrets `ZOT_USERNAME` and `ZOT_API_KEY`. The Lichess k8s cluster runs the newest `X.Y.Z`, with its config, channel list and credentials from OpenBao: see `iac/baremetal/talos/streamer-events` in the sysadmin repo. To release:
@@ -70,6 +80,15 @@ The exit code is 0 when there are no errors (warnings are allowed), 1 when any e
 ```bash
 git tag v1.0.0 && git push origin v1.0.0
 ```
+
+`validate` and `check-keys` are on the image's `PATH`. Like the monitor, they read `/etc/streamer-events/config.json` (set by `STREAMER_EVENTS_CONFIG`), so in the cluster you can run them in the monitor's pod:
+
+```bash
+kubectl exec <pod> -- check-keys
+kubectl exec <pod> -- validate --verbose
+```
+
+Both take the same options as locally, and both use the production credentials and quota. Neither writes any files.
 
 ## How it works
 

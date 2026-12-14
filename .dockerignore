@@ -3,4 +3,6 @@
 !tsconfig.json
 !index.ts
 !validate.ts
+!check-keys.ts
 !src/
+!bin/

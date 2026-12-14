@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "start": "bun index.ts",
-    "validate": "bun validate.ts"
+    "validate": "bun validate.ts",
+    "check-keys": "bun check-keys.ts"
   },
   "devDependencies": {
     "@types/bun": "latest"

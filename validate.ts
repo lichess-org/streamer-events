@@ -2,7 +2,7 @@
 // Checks every entry in the channel list (channels.json) against the YouTube Data API and the
 // Twitch API, and prints a report.
 //
-// usage: bun validate.ts [config.json] [--json] [--verbose]
+// usage: bun validate.ts [config.json] [--json] [--verbose]   (default: $STREAMER_EVENTS_CONFIG, else config.json)
 //   --json     machine-readable report on stdout
 //   --verbose  also list the valid channels
 //
@@ -11,7 +11,7 @@
 import { ApiError, YouTubeApi, type ChannelInfo } from './src/youtube-api.ts';
 import { loadConfig } from './src/config.ts';
 import { describeEntry, parseConfigEntry } from './src/channels.ts';
-import { mapConcurrent } from './src/util.ts';
+import { defaultConfigPath, mapConcurrent } from './src/util.ts';
 import { setLogLevel } from './src/log.ts';
 import { TwitchApi, TwitchApiError } from './src/twitch-api.ts';
 
@@ -70,7 +70,7 @@ interface Result {
 const args = process.argv.slice(2);
 const json = args.includes('--json');
 const verbose = args.includes('--verbose');
-const configPath = args.find(a => !a.startsWith('--')) ?? 'config.json';
+const configPath = args.find(a => !a.startsWith('--')) ?? defaultConfigPath();
 if (!process.env.LOG_LEVEL) setLogLevel('error'); // keep API warnings out of the report
 
 const useColor = !json && process.stdout.isTTY && !process.env.NO_COLOR;

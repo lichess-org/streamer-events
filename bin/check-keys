@@ -1,0 +1,3 @@
+#!/bin/sh
+# Checks that the YouTube and Twitch credentials work; see check-keys.ts.
+exec bun /app/check-keys.ts "$@"
