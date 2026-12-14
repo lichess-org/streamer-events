@@ -508,6 +508,16 @@ export class TwitchMonitor {
     for (const [id, at] of this.recentlyEnded) if (now - at > 30 * 60_000) this.recentlyEnded.delete(id);
   }
 
+  /** Summary for /healthz. */
+  health(): Fields {
+    return {
+      channels: this.channels.size,
+      subscriptions: Object.keys(this.state.subs).length,
+      subscriptions_expected: this.channels.size * TYPES.length,
+      live: Object.keys(this.state.live).length,
+    };
+  }
+
   private logStats() {
     const subs = Object.values(this.state.subs);
     log.info('stats', {

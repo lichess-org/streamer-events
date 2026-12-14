@@ -70,11 +70,28 @@ try {
     if (youtube && twitch.path === youtube.path)
       throw new Error(`PUBLIC_URL and the Twitch callback both use the path ${twitch.path}; give them different paths`);
   }
+  for (const m of [youtube, twitch])
+    if (m?.path === '/healthz') throw new Error('/healthz is the health check; use another path for the callback');
 
   await youtube?.init();
   await twitch?.init();
 
+  let stopping = false;
+  const startedAt = Date.now();
   const routes = new Map<string, Route>();
+  // For Kubernetes probes: 200 while running, 503 once shutting down. It doesn't fail when a
+  // platform's API is down, since restarting wouldn't help; the body says how things are.
+  routes.set('/healthz', async req => {
+    const body = {
+      ok: !stopping,
+      uptime_s: Math.round((Date.now() - startedAt) / 1000),
+      youtube: youtube?.health(),
+      twitch: twitch?.health(),
+      outputs: sink.health(),
+    };
+    const res = req.method === 'HEAD' ? new Response(null, { status: stopping ? 503 : 200 }) : Response.json(body, { status: stopping ? 503 : 200 });
+    return [res, {}];
+  });
   if (youtube) routes.set(youtube.path, youtube.route);
   if (twitch) routes.set(twitch.path, twitch.route);
   const server = startServer(cfg.port, routes);
@@ -82,8 +99,6 @@ try {
   youtube?.run();
   twitch?.run();
 
-  let stopping = false;
-  const startedAt = Date.now();
   const stop = async (signal: string) => {
     if (stopping) return;
     stopping = true;

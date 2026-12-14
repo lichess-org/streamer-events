@@ -768,6 +768,19 @@ export class YouTubeMonitor {
 
   // ---------- stats ----------
 
+  /** Summary for /healthz. */
+  health(): Fields {
+    const now = Date.now();
+    return {
+      channels: this.channels.size,
+      subscriptions_active: [...this.channels.keys()].filter(id => (this.state.subs[id]?.leaseExpiresAt ?? 0) > now).length,
+      tracked: Object.keys(this.state.tracked).length,
+      lookup_backlog: this.pending.size,
+      api_paused_until: now < this.apiPausedUntil ? new Date(this.apiPausedUntil).toISOString() : undefined,
+      lookup_failures: this.lookupFailures || undefined,
+    };
+  }
+
   private logStats() {
     const now = Date.now();
     const subs = [...this.channels.keys()].map(id => this.state.subs[id]);

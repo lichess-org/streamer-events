@@ -95,6 +95,11 @@ export class EventSink {
     await this.nats?.close();
   }
 
+  /** Summary for /healthz. */
+  health(): Fields {
+    return { nats_connected: this.nats?.connected };
+  }
+
   /** How the outputs are doing: a `stats` line with component=events. */
   private logStats() {
     const nats = this.nats?.takeCounters();

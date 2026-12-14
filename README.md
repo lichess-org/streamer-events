@@ -147,6 +147,8 @@ Logs go to stdout, one JSON object per line, so Loki can ingest them as is (thro
 
 **Stats:** every `STATS_INTERVAL` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`. Twitch logs its own `stats` line (`component="twitch"`) with `channels`, `live`, `subscriptions` vs `subscriptions_expected`, `api_calls_total`, and counters for `notifications`, `notifications_rejected`, `verifications`, `revocations` and `events`.
 
+**Health:** `GET /healthz` on the callback port answers 200 while running and 503 once shutting down, with a JSON summary (channels, subscriptions, tracked streams, lookup backlog, whether the API is paused, whether NATS is connected). It doesn't fail when a platform's API is down, since a restart wouldn't help, so it suits Kubernetes liveness and readiness probes.
+
 ### Loki
 
 Keep labels low-cardinality: `level` and `component` are good labels. Leave channel and video ids as fields, and extract them at query time. For example, with Alloy:
