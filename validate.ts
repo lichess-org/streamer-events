@@ -8,7 +8,7 @@
 //
 // exit code: 0 = no errors (warnings allowed), 1 = some channels have errors, 2 = could not run
 
-import { ApiError, YouTubeApi, type ChannelInfo } from './src/api.ts';
+import { ApiError, YouTubeApi, type ChannelInfo } from './src/youtube-api.ts';
 import { loadConfig } from './src/config.ts';
 import { describeEntry, parseConfigEntry } from './src/channels.ts';
 import { mapConcurrent } from './src/util.ts';

@@ -1,3 +1,6 @@
+/** User-Agent for every outgoing request. */
+export const UA = 'lichess.org-streamer-events/1.0';
+
 /** Counts how often each string occurs. */
 export function countBy(xs: string[]): Record<string, number> {
   const out: Record<string, number> = {};

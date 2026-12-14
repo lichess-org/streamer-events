@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
-import { Monitor, type Config } from './src/monitor.ts';
+import { YouTubeMonitor } from './src/youtube.ts';
 import { TwitchMonitor } from './src/twitch.ts';
 import { EventSink } from './src/events.ts';
 import { startServer, type Route } from './src/server.ts';
-import { loadConfig } from './src/config.ts';
+import { loadConfig, type Config } from './src/config.ts';
 import { splitChannels } from './src/channels.ts';
 import { errFields, rootLog, setLogLevel } from './src/log.ts';
 
@@ -65,7 +65,7 @@ log.info('starting', {
 });
 
 try {
-  const youtube = hasYouTube ? new Monitor(cfg, lists.youtube, sink) : undefined;
+  const youtube = hasYouTube ? new YouTubeMonitor(cfg, lists.youtube, sink) : undefined;
   const twitch = hasTwitch ? new TwitchMonitor(cfg, lists.twitch, sink) : undefined;
   if (twitch) {
     const u = new URL(twitch.callback);

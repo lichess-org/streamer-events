@@ -1,6 +1,6 @@
 // The public per-channel Atom feed (latest ~15 videos). Used only for the startup sweep.
 
-import { UA } from './api.ts';
+import { UA } from './util.ts';
 
 export async function feedVideoIds(channelId: string): Promise<string[]> {
   const res = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, {

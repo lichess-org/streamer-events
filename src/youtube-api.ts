@@ -1,10 +1,10 @@
 // YouTube Data API v3 client. Every request costs 1 quota unit (default quota: 10,000/day).
 
 import { rootLog } from './log.ts';
+import { UA } from './util.ts';
 
-const log = rootLog.child({ component: 'api' });
+const log = rootLog.child({ component: 'youtube_api' });
 
-export const UA = 'lichess.org-streamer-events/1.0';
 const BASE = 'https://www.googleapis.com/youtube/v3';
 const BATCH = 50;
 

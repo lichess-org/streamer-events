@@ -124,7 +124,7 @@ Logs go to stdout, one JSON object per line, so Loki can ingest them as is (thro
 - Every line has `ts`, `level`, `msg`, `service` and `component`. Keys are snake_case. Durations are `duration_ms`.
 - The API key, the Twitch client secret and access token, and both signing secrets are never logged.
 
-**Components:** `main`, `http`, `events`; for YouTube `monitor`, `api`, `websub`, `sweep`, `checks`, `state`; for Twitch `twitch`, `twitch_api`, `eventsub`.
+**Components:** `main`, `http`, `events`, `state`; for YouTube `youtube`, `youtube_api`, `websub`, `sweep`, `checks`; for Twitch `twitch`, `twitch_api`, `eventsub`.
 
 **Stats:** every `statsInterval` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`. Twitch logs its own `stats` line (`component="twitch"`) with `channels`, `live`, `subscriptions` vs `subscriptions_expected`, `api_calls_total`, and counters for `notifications`, `notifications_rejected`, `verifications`, `revocations` and `events`.
 

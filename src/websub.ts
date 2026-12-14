@@ -2,7 +2,7 @@
 // https://developers.google.com/youtube/v3/guides/push_notifications
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { UA } from './api.ts';
+import { UA } from './util.ts';
 
 const HUB = 'https://pubsubhubbub.appspot.com/subscribe';
 

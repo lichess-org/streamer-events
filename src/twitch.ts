@@ -10,7 +10,7 @@ import { StateFile } from './state.ts';
 import { countBy } from './util.ts';
 import { TwitchApi, TwitchApiError, type Subscription } from './twitch-api.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
-import type { Config } from './monitor.ts';
+import type { Config } from './config.ts';
 import type { EventSink } from './events.ts';
 
 const TYPES = ['stream.online', 'stream.offline'];
