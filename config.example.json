@@ -1,0 +1,12 @@
+{
+  "channels": ["@NASA", "@LofiGirl", "UCBJycsmduvYEL83R_U4JriQ"],
+  "liveCheckInterval": 30,
+  "feedCheckInterval": 300,
+  "upcomingFastInterval": 5,
+  "upcomingFastWindow": 600,
+  "logUploads": true,
+  "logFile": "events.jsonl",
+  "stateFile": "state.json",
+  "notify": true,
+  "concurrency": 4
+}

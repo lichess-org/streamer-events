@@ -1,0 +1,11 @@
+{
+  "name": "youtube-events",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun index.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  }
+}
