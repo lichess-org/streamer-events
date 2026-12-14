@@ -98,6 +98,8 @@ interface Sub {
 
 interface State {
   secret?: string;
+  /** callback URL the subscriptions in `subs` point at */
+  callback?: string;
   /** config entry's `channel` (handle, id or URL) -> resolved channel */
   resolved: Record<string, ChannelInfo>;
   /** channels whose existing videos have been swept once, so later sweeps report new uploads */
@@ -188,6 +190,12 @@ export class Monitor {
     this.secret = this.cfg.secret ?? this.state.secret ?? randomBytes(24).toString('hex');
     if (!this.cfg.secret && !this.state.secret) log.info('generated a new push signing secret');
     this.state.secret = this.secret;
+    if (this.state.callback && this.state.callback !== this.cfg.publicUrl && Object.keys(this.state.subs).length) {
+      // the hub would keep pushing to the old URL until each lease ran out (days)
+      subLog.info('publicUrl changed; resubscribing every channel', { previous: this.state.callback, current: this.cfg.publicUrl });
+      this.state.subs = {};
+    }
+    this.state.callback = this.cfg.publicUrl;
 
     await this.resolveChannels();
     if (!this.channels.size) throw new Error('no YouTube channels could be resolved');
