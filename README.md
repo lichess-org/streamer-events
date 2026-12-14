@@ -128,7 +128,7 @@ Every event has `platform` (`youtube` or `twitch`), the streamer's Lichess usern
 
 ## YouTube quota
 
-Each API call costs 1 unit, and the default quota is 10,000 a day (it resets at midnight Pacific time). For 3000 channels, expect roughly 5–7k units a day, mostly from the fast checks near stream starts. The first run costs more: up to ~900 units for the sweep's backlog, plus 1 unit per `@handle`. A warning is logged at 8,000 units, and when the quota runs out, checks pause for 30 minutes and then retry. If you need more, raise `UPCOMING_FAST_INTERVAL`, or request more quota from Google (it's free).
+Each API call costs 1 unit, and the default quota is 10,000 a day (it resets at midnight Pacific time). For 3000 channels, expect roughly 5–7k units a day, mostly from the fast checks near stream starts. The first run costs more: up to ~900 units for the sweep's backlog, plus 1 unit per `@handle`. A warning is logged at 8,000 units, and when the quota runs out, checks pause until it resets. The count of units used today is kept in the state file, so it survives restarts. If you need more, raise `UPCOMING_FAST_INTERVAL`, or request more quota from Google (it's free).
 
 ## Logging
 
@@ -138,14 +138,16 @@ Logs go to stdout, one JSON object per line, so Loki can ingest them as is (thro
 {"ts":"2026-11-28T12:03:12.009Z","level":"info","msg":"stream went live","service":"streamer-events","component":"events","event_type":"stream_live","platform":"youtube","lichess":"example-user","channel_id":"UC…","channel_name":"NASA","video_id":"YLrybIli73I","title":"…","url":"…","scheduled_start":"…","actual_start":"…","detection_delay_s":4}
 ```
 
-- `LOG_LEVEL` sets the minimum level: `debug`, `info` (the default), `warn` or `error`. `debug` adds a line for every API call, HTTP request, check, state save and schedule change.
+- `LOG_LEVEL` sets the minimum level: `debug`, `info` (the default), `warn` or `error`, in any case; an unknown value logs a warning. `debug` adds a line for every API call, HTTP request, check, state save and schedule change.
 - `LOG_FORMAT=pretty` prints colored, human-readable lines instead of JSON. Use it for running in a terminal.
 - Every line has `ts`, `level`, `msg`, `service` and `component`. Keys are snake_case. Durations are `duration_ms`.
+- Errors carry `error` and `error_type`, plus `error_code` for network errors (`ECONNREFUSED`, `ENOTFOUND`…) and a `stack` when they point to a bug.
+- Event lines say how the change was found: `detected_via` (YouTube: `push`, `sweep` or `recheck`; Twitch: `notification` or `sync`). YouTube ones also have `queue_ms`, the time from the push, sweep or due time to the lookup.
 - The API key, the Twitch client secret and access token, and both signing secrets are never logged.
 
 **Components:** `main`, `http`, `events`, `state`, `nats`; for YouTube `youtube`, `youtube_api`, `websub`, `sweep`, `checks`; for Twitch `twitch`, `twitch_api`, `eventsub`.
 
-**Stats:** every `STATS_INTERVAL` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`. Twitch logs its own `stats` line (`component="twitch"`) with `channels`, `live`, `subscriptions` vs `subscriptions_expected`, `api_calls_total`, and counters for `notifications`, `notifications_rejected`, `verifications`, `revocations` and `events`.
+**Stats:** every `STATS_INTERVAL` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`. Twitch logs its own `stats` line (`component="twitch"`) with `channels`, `live`, `subscriptions` vs `subscriptions_expected`, `api_calls_total`, and counters for `notifications`, `notifications_rejected`, `verifications`, `revocations` and `events`. The outputs log one too (`component="events"`): `events`, `event_file_errors`, `webhook_delivered`, `webhook_failed`, `nats_published`, `nats_failed` and `nats_connected`.
 
 **Health:** `GET /healthz` on the callback port answers 200 while running and 503 once shutting down, with a JSON summary (channels, subscriptions, tracked streams, lookup backlog, whether the API is paused, whether NATS is connected). It doesn't fail when a platform's API is down, since a restart wouldn't help, so it suits Kubernetes liveness and readiness probes.
 
