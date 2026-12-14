@@ -11,6 +11,8 @@ export class NatsPublisher {
   private nc?: NatsConnection;
   /** resolves once the first connection is up; publishes made before then wait on it */
   private ready: Promise<NatsConnection | undefined>;
+  /** events waiting for the first connection */
+  private waiting = 0;
 
   constructor(
     private url: string,
@@ -44,7 +46,7 @@ export class NatsPublisher {
   publish(ev: MonitorEvent) {
     const subject = this.subject(ev);
     const send = (nc: NatsConnection | undefined) => {
-      if (!nc) return;
+      if (!nc) return log.warn('event not published: no NATS connection', { subject, event_type: ev.type });
       try {
         nc.publish(subject, JSON.stringify(ev));
         log.debug('published', { subject });
@@ -52,12 +54,18 @@ export class NatsPublisher {
         log.warn('publish failed', { subject, ...errFields(e) });
       }
     };
-    if (this.nc) send(this.nc);
-    else void this.ready.then(send);
+    if (this.nc) return send(this.nc);
+    this.waiting++;
+    log.info('not connected to NATS yet; event will be published once connected', { subject, waiting: this.waiting });
+    void this.ready.then(nc => {
+      this.waiting--;
+      send(nc);
+    });
   }
 
   /** Sends anything buffered and closes the connection. */
   async close() {
+    if (this.waiting) log.warn('closing before NATS ever connected; events not published', { events: this.waiting });
     const nc = this.nc;
     if (!nc || nc.isClosed()) return;
     try {
