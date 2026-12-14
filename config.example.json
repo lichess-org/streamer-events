@@ -15,7 +15,6 @@
   "stateFile": "state.json",
   "twitchStateFile": "twitch-state.json",
   "twitchSyncInterval": 300,
-  "notify": true,
   "logLevel": "info",
   "statsInterval": 60
 }

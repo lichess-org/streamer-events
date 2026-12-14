@@ -39,8 +39,6 @@ export interface Config {
   /** events as JSON lines (camelCase, same shape as the webhook body); "" disables */
   eventFile: string;
   stateFile: string;
-  /** macOS notification when a stream goes live */
-  notify: boolean;
   /** POST each event as JSON to this URL */
   webhook?: string;
   /** debug | info | warn | error (LOG_LEVEL env var wins) */
@@ -72,7 +70,6 @@ export const defaults: Omit<Config, 'channels' | 'apiKey' | 'publicUrl'> = {
   logUploads: true,
   eventFile: 'events.jsonl',
   stateFile: 'state.json',
-  notify: true,
   statsInterval: 60,
   twitchStateFile: 'twitch-state.json',
   twitchSyncInterval: 300,

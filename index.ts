@@ -59,7 +59,6 @@ log.info('starting', {
   twitch: hasTwitch,
   port: cfg.port,
   webhook: !!cfg.webhook,
-  notify: cfg.notify,
   event_file: cfg.eventFile || undefined,
 });
 

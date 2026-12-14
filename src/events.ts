@@ -1,8 +1,7 @@
 // Event output shared by the YouTube and Twitch monitors: a log line, a line in the event file,
-// a macOS notification for go-lives, and an optional webhook POST.
+// and an optional webhook POST.
 
 import { appendFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 import { errFields, rootLog, type Fields } from './log.ts';
 
 export type Platform = 'youtube' | 'twitch';
@@ -50,8 +49,6 @@ export interface MonitorEvent {
 export interface SinkConfig {
   /** events as JSON lines (camelCase, same shape as the webhook body); "" disables */
   eventFile: string;
-  /** macOS notification when a stream goes live */
-  notify: boolean;
   /** POST each event as JSON to this URL */
   webhook?: string;
 }
@@ -101,10 +98,6 @@ export class EventSink {
         log.error('writing event file failed', { file: this.cfg.eventFile, ...errFields(e) });
       }
     }
-    if (this.cfg.notify && ev.type === 'stream_live' && !ev.initial) {
-      const where = ev.platform === 'twitch' ? 'on Twitch' : 'on YouTube';
-      notifyMac(ev.lichess ? `${ev.lichess} is live ${where} (${ev.channelName})` : `${ev.channelName} is live ${where}`, ev.title);
-    }
     if (this.cfg.webhook) this.postWebhook(ev);
   }
 
@@ -125,13 +118,4 @@ export class EventSink {
       log.warn('webhook delivery failed', { ...f, duration_ms: Date.now() - started, ...errFields(e) });
     }
   }
-}
-
-function notifyMac(title: string, message: string) {
-  if (process.platform !== 'darwin') return;
-  spawn(
-    'osascript',
-    ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"', '-e', 'end run', title, message],
-    { stdio: 'ignore' },
-  ).on('error', () => {});
 }
