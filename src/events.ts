@@ -56,9 +56,19 @@ export interface SinkConfig {
   natsUrl?: string;
   /** NATS subjects are `<natsSubject>.<platform>.<type>` */
   natsSubject: string;
+  /** seconds between `stats` log lines; 0 disables */
+  statsInterval: number;
 }
 
 const log = rootLog.child({ component: 'events' });
+
+/** counters reset at every `stats` line */
+const zeroCounters = () => ({
+  events: 0,
+  event_file_errors: 0,
+  webhook_delivered: 0,
+  webhook_failed: 0,
+});
 
 const messages: Record<EventType, string> = {
   stream_scheduled: 'stream scheduled',
@@ -71,18 +81,37 @@ const messages: Record<EventType, string> = {
 
 export class EventSink {
   private nats?: NatsPublisher;
+  private counters = zeroCounters();
+  private statsTimer?: ReturnType<typeof setInterval>;
 
   constructor(private cfg: SinkConfig) {
     if (cfg.natsUrl) this.nats = new NatsPublisher(cfg.natsUrl, cfg.natsSubject);
+    if (cfg.statsInterval > 0) this.statsTimer = setInterval(() => this.logStats(), cfg.statsInterval * 1000);
   }
 
   /** Flushes and closes the NATS connection. */
   async close() {
+    clearInterval(this.statsTimer);
     await this.nats?.close();
+  }
+
+  /** How the outputs are doing: a `stats` line with component=events. */
+  private logStats() {
+    const nats = this.nats?.takeCounters();
+    log.info('stats', {
+      interval_s: this.cfg.statsInterval,
+      ...this.counters,
+      nats_published: nats?.published,
+      nats_failed: nats?.failed,
+      nats_connected: this.nats?.connected,
+      nats_waiting: this.nats?.waiting || undefined,
+    });
+    this.counters = zeroCounters();
   }
 
   /** Undefined fields are left out of every output (JSON.stringify and the logger drop them). */
   async emit(ev: MonitorEvent, logExtra: Fields = {}) {
+    this.counters.events++;
     log.info(messages[ev.type], {
       event_type: ev.type,
       platform: ev.platform,
@@ -108,6 +137,7 @@ export class EventSink {
       try {
         await appendFile(this.cfg.eventFile, JSON.stringify(ev) + '\n');
       } catch (e) {
+        this.counters.event_file_errors++;
         log.error('writing event file failed', { file: this.cfg.eventFile, ...errFields(e) });
       }
     }
@@ -126,9 +156,15 @@ export class EventSink {
         signal: AbortSignal.timeout(10_000),
       });
       const d = { ...f, status: res.status, duration_ms: Date.now() - started };
-      if (res.ok) log.debug('webhook delivered', d);
-      else log.warn('webhook returned an error status', d);
+      if (res.ok) {
+        this.counters.webhook_delivered++;
+        log.debug('webhook delivered', d);
+      } else {
+        this.counters.webhook_failed++;
+        log.warn('webhook returned an error status', d);
+      }
     } catch (e) {
+      this.counters.webhook_failed++;
       log.warn('webhook delivery failed', { ...f, duration_ms: Date.now() - started, ...errFields(e) });
     }
   }

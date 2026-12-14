@@ -12,7 +12,11 @@ export class NatsPublisher {
   /** resolves once the first connection is up; publishes made before then wait on it */
   private ready: Promise<NatsConnection | undefined>;
   /** events waiting for the first connection */
-  private waiting = 0;
+  waiting = 0;
+  /** counters since the last takeCounters() */
+  private counts = { published: 0, failed: 0 };
+  /** connected right now (false while reconnecting) */
+  connected = false;
 
   constructor(
     private url: string,
@@ -28,6 +32,7 @@ export class NatsPublisher {
     }).then(
       nc => {
         this.nc = nc;
+        this.connected = true;
         log.info('connected', { server: nc.getServer() });
         this.watch(nc);
         return nc;
@@ -46,11 +51,16 @@ export class NatsPublisher {
   publish(ev: MonitorEvent) {
     const subject = this.subject(ev);
     const send = (nc: NatsConnection | undefined) => {
-      if (!nc) return log.warn('event not published: no NATS connection', { subject, event_type: ev.type });
+      if (!nc) {
+        this.counts.failed++;
+        return log.warn('event not published: no NATS connection', { subject, event_type: ev.type });
+      }
       try {
         nc.publish(subject, JSON.stringify(ev));
+        this.counts.published++;
         log.debug('published', { subject });
       } catch (e) {
+        this.counts.failed++;
         log.warn('publish failed', { subject, ...errFields(e) });
       }
     };
@@ -75,10 +85,22 @@ export class NatsPublisher {
     }
   }
 
+  /** Publish counts since the last call. Published means handed to the client, which buffers while disconnected. */
+  takeCounters() {
+    const c = this.counts;
+    this.counts = { published: 0, failed: 0 };
+    return c;
+  }
+
   private async watch(nc: NatsConnection) {
     for await (const s of nc.status()) {
-      if (s.type === 'disconnect') log.warn('disconnected', { server: s.server });
-      else if (s.type === 'reconnect') log.info('reconnected', { server: s.server });
+      if (s.type === 'disconnect') {
+        this.connected = false;
+        log.warn('disconnected', { server: s.server });
+      } else if (s.type === 'reconnect') {
+        this.connected = true;
+        log.info('reconnected', { server: s.server });
+      }
       else if (s.type === 'error') log.warn('server error', { error: String(s.error) });
     }
   }
