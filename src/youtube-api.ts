@@ -47,6 +47,11 @@ export class ApiError extends Error {
 /** Quota resets at midnight Pacific time. */
 const quotaDay = () => new Date().toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' });
 
+export interface QuotaUsage {
+  day: string;
+  units: number;
+}
+
 export class YouTubeApi {
   unitsToday = 0;
   /** total calls since start */
@@ -54,6 +59,16 @@ export class YouTubeApi {
   private day = quotaDay();
 
   constructor(private key: string) {}
+
+  /** units used and the quota day they count against, to keep across restarts */
+  get quota(): QuotaUsage {
+    return { day: this.day, units: this.unitsToday };
+  }
+
+  /** Carries over the units a previous run used today. */
+  restoreQuota(q: QuotaUsage | undefined) {
+    if (q?.day === this.day) this.unitsToday += q.units;
+  }
 
   private async call(path: string, params: Record<string, string>): Promise<any> {
     const url = new URL(`${BASE}/${path}`);

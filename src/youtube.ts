@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ApiError, YouTubeApi, type ChannelInfo, type VideoInfo, type VideoState } from './youtube-api.ts';
+import { ApiError, YouTubeApi, type ChannelInfo, type QuotaUsage, type VideoInfo, type VideoState } from './youtube-api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
 import type { YouTubeEntry } from './channels.ts';
@@ -39,6 +39,8 @@ interface State {
   tracked: Record<string, Tracked>;
   /** finished videos (regular uploads, ended or canceled streams); pushes for these are ignored */
   seen: string[];
+  /** API units used today, so a restart doesn't reset the count */
+  quota?: QuotaUsage;
 }
 
 const SEEN_CAP = 50_000;
@@ -130,12 +132,14 @@ export class YouTubeMonitor {
 
     if (await this.store.load()) {
       this.seen = new Set(this.state.seen);
+      this.api.restoreQuota(this.state.quota);
       log.info('state loaded', {
         file: this.store.file,
         resolved_channels: Object.keys(this.state.resolved).length,
         subscriptions: Object.keys(this.state.subs).length,
         tracked: Object.keys(this.state.tracked).length,
         seen_videos: this.seen.size,
+        api_units_today: this.api.unitsToday,
       });
     }
     this.secret = this.cfg.secret ?? this.state.secret ?? randomBytes(24).toString('hex');
@@ -232,6 +236,7 @@ export class YouTubeMonitor {
         delete this.state.resolved[input];
         pruned++;
       }
+    this.state.quota = this.api.quota;
     log.info('channels resolved', {
       channels: this.channels.size,
       entries_from_cache: cached,
@@ -516,6 +521,8 @@ export class YouTubeMonitor {
       });
       this.checkQuota();
       this.lookupFailures = 0;
+      // saved with the next write; not worth one of its own
+      this.state.quota = this.api.quota;
     } catch (e) {
       if (looked) {
         checkLog.error('handling checked videos failed', { videos: batch.size, ...errFields(e) });
@@ -793,6 +800,7 @@ export class YouTubeMonitor {
     this.stopped = true;
     for (const t of this.timers) clearInterval(t);
     await this.flushRun;
+    this.state.quota = this.api.quota;
     await this.store.save();
   }
 }
