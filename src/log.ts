@@ -8,11 +8,12 @@ export type Level = 'debug' | 'info' | 'warn' | 'error';
 export type Fields = Record<string, unknown>;
 
 const order: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
-let minLevel: number = order[process.env.LOG_LEVEL as Level] ?? order.info;
-const pretty = process.env.LOG_FORMAT === 'pretty';
+const parseLevel = (level: string | undefined): number | undefined => order[level?.trim().toLowerCase() as Level];
+let minLevel: number = parseLevel(process.env.LOG_LEVEL) ?? order.info;
+const pretty = process.env.LOG_FORMAT?.trim().toLowerCase() === 'pretty';
 
 export function setLogLevel(level: string | undefined) {
-  if (level && level in order) minLevel = order[level as Level];
+  minLevel = parseLevel(level) ?? minLevel;
 }
 
 export interface Logger {
@@ -35,6 +36,11 @@ export function createLogger(bound: Fields = {}): Logger {
 }
 
 export const rootLog = createLogger({ service: 'streamer-events' });
+
+if (process.env.LOG_LEVEL?.trim() && parseLevel(process.env.LOG_LEVEL) === undefined)
+  rootLog.warn('unknown LOG_LEVEL; using info', { log_level: process.env.LOG_LEVEL, valid: Object.keys(order) });
+if (process.env.LOG_FORMAT?.trim() && !['json', 'pretty'].includes(process.env.LOG_FORMAT.trim().toLowerCase()))
+  rootLog.warn('unknown LOG_FORMAT; using json', { log_format: process.env.LOG_FORMAT, valid: ['json', 'pretty'] });
 
 /**
  * Fields describing an error. Pass as `{ ...errFields(e) }`; `stack` adds the stack trace, for
