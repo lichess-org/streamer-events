@@ -4,7 +4,7 @@ import { rootLog } from './log.ts';
 
 const log = rootLog.child({ component: 'api' });
 
-export const UA = 'youtube-events/1.0';
+export const UA = 'lichess.org-streamer-events/1.0';
 const BASE = 'https://www.googleapis.com/youtube/v3';
 const BATCH = 50;
 

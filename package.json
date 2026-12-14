@@ -1,5 +1,5 @@
 {
-  "name": "youtube-events",
+  "name": "streamer-events",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,0 +1,59 @@
+name: image
+
+# Every push to main builds and pushes registry.lichess.ovh/streamer-events:main.
+# A vX.Y.Z tag pushes X.Y.Z, X.Y and latest; Flux in the k8s cluster deploys the newest X.Y.Z.
+# Pull requests only build.
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: registry.lichess.ovh/streamer-events
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tags
+        id: tags
+        run: |
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            m=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]} p=${BASH_REMATCH[3]}
+            tags="$IMAGE:$m.$n.$p,$IMAGE:$m.$n,$IMAGE:latest"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "tag ${GITHUB_REF#refs/tags/} isn't vX.Y.Z; not pushing" >&2
+            tags="$IMAGE:unused"
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          else
+            tags="$IMAGE:main"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: registry.lichess.ovh
+          username: ${{ secrets.ZOT_USERNAME }}
+          password: ${{ secrets.ZOT_API_KEY }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          pull: true
+          provenance: false
+          sbom: false
+          push: ${{ github.event_name != 'pull_request' && steps.tags.outputs.push != 'false' }}
+          tags: ${{ steps.tags.outputs.tags }}

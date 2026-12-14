@@ -34,7 +34,7 @@ export function createLogger(bound: Fields = {}): Logger {
   };
 }
 
-export const rootLog = createLogger({ service: 'youtube-events' });
+export const rootLog = createLogger({ service: 'streamer-events' });
 
 /** Fields describing an error. Pass as `{ ...errFields(e) }`. */
 export function errFields(e: unknown): Fields {

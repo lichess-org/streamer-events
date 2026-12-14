@@ -1,0 +1,6 @@
+*
+!package.json
+!tsconfig.json
+!index.ts
+!validate.ts
+!src/
