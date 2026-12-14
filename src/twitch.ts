@@ -68,6 +68,8 @@ export class TwitchMonitor {
   private resyncTimer?: ReturnType<typeof setTimeout>;
   private counters = zeroCounters();
   private startedAt = Date.now();
+  private timers: ReturnType<typeof setInterval>[] = [];
+  private stopped = false;
 
   constructor(
     private cfg: Config,
@@ -109,16 +111,22 @@ export class TwitchMonitor {
 
   /** Syncs subscriptions and live status. Call once the callback server is up. */
   run() {
-    this.store.autosave();
-    if (this.cfg.statsInterval > 0) setInterval(() => this.logStats(), this.cfg.statsInterval * 1000);
-    setInterval(() => this.pruneMemory(), 60_000);
+    this.timers.push(this.store.autosave(), setInterval(() => this.pruneMemory(), 60_000));
+    if (this.cfg.statsInterval > 0) this.timers.push(setInterval(() => this.logStats(), this.cfg.statsInterval * 1000));
     this.syncSubscriptionsSafely();
     this.syncLive(true).catch(e => log.error('live status check failed', errFields(e)));
     if (this.cfg.twitchSyncInterval > 0)
-      setInterval(() => this.syncLive(false).catch(e => log.error('live status check failed', errFields(e))), this.cfg.twitchSyncInterval * 1000);
+      this.timers.push(
+        setInterval(() => this.syncLive(false).catch(e => log.error('live status check failed', errFields(e))), this.cfg.twitchSyncInterval * 1000),
+      );
   }
 
+  /** Stops the timers, waits for go-lives being sent, and saves state; call on shutdown. */
   async stop() {
+    this.stopped = true;
+    for (const t of this.timers) clearInterval(t);
+    clearTimeout(this.resyncTimer);
+    await Promise.allSettled(this.announcing.values());
     await this.store.save();
   }
 
@@ -179,7 +187,7 @@ export class TwitchMonitor {
   }
 
   private scheduleResync(delay: number) {
-    if (this.resyncTimer) return;
+    if (this.resyncTimer || this.stopped) return;
     this.resyncTimer = setTimeout(() => {
       this.resyncTimer = undefined;
       this.syncSubscriptionsSafely();

@@ -86,6 +86,9 @@ export class YouTubeMonitor {
   private quotaWarned = false;
   private counters = zeroCounters();
   private startedAt = Date.now();
+  private timers: ReturnType<typeof setInterval>[] = [];
+  private flushRun?: Promise<void>;
+  private stopped = false;
 
   constructor(
     private cfg: Config,
@@ -147,9 +150,13 @@ export class YouTubeMonitor {
   /** Starts subscriptions, checks and the sweep. Call once the callback server is up. */
   run() {
     for (const id of Object.keys(this.state.tracked)) this.nextCheck.set(id, Date.now());
-    setInterval(() => this.flush(), 1000);
-    this.store.autosave();
-    if (this.cfg.statsInterval > 0) setInterval(() => this.logStats(), this.cfg.statsInterval * 1000);
+    this.timers.push(
+      setInterval(() => {
+        if (!this.flushing) this.flushRun = this.flush();
+      }, 1000),
+      this.store.autosave(),
+    );
+    if (this.cfg.statsInterval > 0) this.timers.push(setInterval(() => this.logStats(), this.cfg.statsInterval * 1000));
     this.subscriptionLoop();
     if (this.cfg.startupSweep) this.sweep();
     else sweepLog.info('startup sweep disabled');
@@ -254,7 +261,7 @@ export class YouTubeMonitor {
       delete this.state.subs[id];
       this.store.dirty = true;
     }
-    for (;;) {
+    while (!this.stopped) {
       try {
         const now = Date.now();
         const due: { id: string; reason: string }[] = [];
@@ -280,6 +287,7 @@ export class YouTubeMonitor {
           const started = Date.now();
           let ok = 0;
           for (const { id, reason } of due) {
+            if (this.stopped) return;
             if (await this.hub('subscribe', id, reason)) ok++;
             await Bun.sleep(SUBSCRIBE_GAP);
           }
@@ -736,8 +744,11 @@ export class YouTubeMonitor {
     return { lichess: this.lichess.get(channelId), channel_id: channelId, channel_name: this.channels.get(channelId)?.name };
   }
 
-  /** Saves state; call on shutdown. */
+  /** Stops the timers, waits for a lookup in progress, and saves state; call on shutdown. */
   async stop() {
+    this.stopped = true;
+    for (const t of this.timers) clearInterval(t);
+    await this.flushRun;
     await this.store.save();
   }
 }

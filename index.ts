@@ -11,6 +11,8 @@ import { errFields, rootLog } from './src/log.ts';
 // Configured by environment variables only (Bun also loads .env): see .env.example and src/config.ts.
 // The channel list is CHANNELS (inline JSON), else the file CHANNELS_FILE (default channels.json).
 const log = rootLog.child({ component: 'main' });
+/** well inside Kubernetes' default 30 s termination grace period */
+const SHUTDOWN_TIMEOUT = 10_000;
 
 process.on('unhandledRejection', e => log.error('unhandled promise rejection', errFields(e)));
 process.on('uncaughtException', e => {
@@ -86,9 +88,16 @@ try {
     if (stopping) return;
     stopping = true;
     log.info('shutting down', { signal, uptime_s: Math.round((Date.now() - startedAt) / 1000) });
+    const t0 = Date.now();
+    // a hung NATS drain or disk write mustn't keep the process up until SIGKILL
+    setTimeout(() => {
+      log.error('shutdown timed out; exiting anyway', { timeout_ms: SHUTDOWN_TIMEOUT });
+      process.exit(1);
+    }, SHUTDOWN_TIMEOUT).unref();
     server.stop();
     await Promise.all([youtube?.stop(), twitch?.stop()]);
     await sink.close();
+    log.info('shut down', { duration_ms: Date.now() - t0 });
     process.exit(0);
   };
   process.on('SIGINT', () => stop('SIGINT'));

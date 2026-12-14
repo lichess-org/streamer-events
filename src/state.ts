@@ -52,8 +52,8 @@ export class StateFile<T extends object> {
     }
   }
 
-  /** Saves every few seconds while there are changes. */
-  autosave(ms = 5000) {
-    setInterval(() => this.dirty && this.save(), ms);
+  /** Saves every few seconds while there are changes. Returns the timer, to clear on shutdown. */
+  autosave(ms = 5000): ReturnType<typeof setInterval> {
+    return setInterval(() => this.dirty && this.save(), ms);
   }
 }
