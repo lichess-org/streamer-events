@@ -448,10 +448,15 @@ export class YouTubeMonitor {
     this.flushing = true;
     const started = Date.now();
     const unitsBefore = this.api.unitsToday;
+    // dequeue before the lookup: a push that arrives while it runs queues the video again, since
+    // the result may predate the change the push announced
+    const taken = new Map<string, boolean>();
+    for (const [id, initial] of batch) if (this.pending.delete(id)) taken.set(id, initial);
+    let looked = false;
     try {
       const found = await this.api.videos([...batch.keys()]);
+      looked = true;
       this.counters.video_lookups += batch.size;
-      for (const id of batch.keys()) this.pending.delete(id);
       let missing = 0;
       for (const [id, initial] of batch) {
         const info = found.get(id);
@@ -477,6 +482,7 @@ export class YouTubeMonitor {
       });
       this.checkQuota();
     } catch (e) {
+      if (!looked) for (const [id, initial] of taken) if (!this.pending.has(id)) this.pending.set(id, initial);
       this.counters.api_errors++;
       if (e instanceof ApiError && e.quotaExceeded) {
         this.apiPausedUntil = Date.now() + 30 * 60_000;
