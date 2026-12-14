@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ApiError, YouTubeApi, type ChannelInfo, type QuotaUsage, type VideoInfo, type VideoState } from './youtube-api.ts';
+import { ApiError, YouTubeApi, msUntilQuotaReset, type ChannelInfo, type QuotaUsage, type VideoInfo, type VideoState } from './youtube-api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
 import type { YouTubeEntry } from './channels.ts';
@@ -531,7 +531,8 @@ export class YouTubeMonitor {
       for (const [id, initial] of taken) if (!this.pending.has(id)) this.pending.set(id, initial);
       this.counters.api_errors++;
       if (e instanceof ApiError && e.quotaExceeded) {
-        this.apiPausedUntil = Date.now() + 30 * 60_000;
+        // nothing will work until the quota resets; a minute after, in case clocks differ
+        this.apiPausedUntil = Date.now() + msUntilQuotaReset() + 60_000;
         checkLog.error('API quota exceeded; pausing video checks', {
           paused_until: new Date(this.apiPausedUntil).toISOString(),
           units_today: this.api.unitsToday,

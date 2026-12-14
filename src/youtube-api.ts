@@ -47,6 +47,21 @@ export class ApiError extends Error {
 /** Quota resets at midnight Pacific time. */
 const quotaDay = () => new Date().toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles' });
 
+const pacificClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  hourCycle: 'h23',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+
+/** Milliseconds until the daily quota resets (midnight Pacific time). */
+export function msUntilQuotaReset(now = new Date()): number {
+  const part = (type: string) => Number(pacificClock.formatToParts(now).find(p => p.type === type)?.value ?? 0);
+  const elapsed = (part('hour') * 3600 + part('minute') * 60 + part('second')) * 1000 + now.getMilliseconds();
+  return 24 * 3600_000 - elapsed;
+}
+
 export interface QuotaUsage {
   day: string;
   units: number;
