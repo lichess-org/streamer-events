@@ -10,7 +10,9 @@
   "liveCheckInterval": 120,
   "startupSweep": true,
   "logUploads": true,
-  "logFile": "events.jsonl",
+  "eventFile": "events.jsonl",
   "stateFile": "state.json",
-  "notify": true
+  "notify": true,
+  "logLevel": "info",
+  "statsInterval": 60
 }

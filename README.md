@@ -38,8 +38,66 @@ So scheduled streams are detected within about `upcomingFastInterval` of going l
 | `stream_canceled`    | a scheduled stream is deleted, made private, or turned into a regular video |
 | `video_uploaded`     | a regular video is published                      |
 
-Each event is printed to the console and appended to `events.jsonl`. When `notify` is true, a `stream_live` event also shows a macOS notification. When `webhook` is set, every event is POSTed to that URL. A `stream_live` event includes `actualStart`, which is YouTube's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true` and trigger no notification.
+Each event is logged (see below) and appended to `events.jsonl` (`eventFile`). When `notify` is true, a `stream_live` event also shows a macOS notification. When `webhook` is set, every event is POSTed to that URL. A `stream_live` event includes `actualStart`, which is YouTube's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true` and trigger no notification.
 
 ## Quota
 
 Each API call costs 1 unit, and the default quota is 10,000 a day (it resets at midnight Pacific time). For 3000 channels, expect roughly 5–7k units a day, mostly from the fast checks near stream starts. The first run costs more: up to ~900 units for the sweep's backlog, plus 1 unit per `@handle`. A warning is logged at 8,000 units, and when the quota runs out, checks pause for 30 minutes and then retry. If you need more, raise `upcomingFastInterval`, or request more quota from Google (it's free).
+
+## Logging
+
+Logs go to stdout, one JSON object per line, so Loki can ingest them as is (through Alloy, Promtail, the Docker driver, etc.):
+
+```json
+{"ts":"2026-11-28T12:03:12.009Z","level":"info","msg":"stream went live","service":"youtube-events","component":"events","event_type":"stream_live","channel_id":"UC…","channel_name":"NASA","video_id":"YLrybIli73I","title":"…","url":"…","scheduled_start":"…","actual_start":"…","detection_delay_s":4}
+```
+
+- `LOG_LEVEL` (or `logLevel` in the config) sets the minimum level: `debug`, `info` (the default), `warn` or `error`. `debug` adds a line for every API call, HTTP request, check, state save and schedule change.
+- `LOG_FORMAT=pretty` prints colored, human-readable lines instead of JSON. Use it for running in a terminal.
+- Every line has `ts`, `level`, `msg`, `service` and `component`. Keys are snake_case. Durations are `duration_ms`.
+- The API key is never logged. The push secret is never logged either.
+
+**Components:** `main`, `monitor`, `api`, `websub`, `http`, `sweep`, `checks`, `events`, `state`.
+
+**Stats:** every `statsInterval` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`.
+
+### Loki
+
+Keep labels low-cardinality: `level` and `component` are good labels. Leave channel and video ids as fields, and extract them at query time. For example, with Alloy:
+
+```alloy
+loki.process "youtube_events" {
+  stage.json {
+    expressions = { ts = "ts", level = "level", component = "component" }
+  }
+  stage.labels {
+    values = { level = "", component = "" }
+  }
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339Nano"
+  }
+  forward_to = [loki.write.default.receiver]
+}
+```
+
+Useful queries:
+
+```logql
+# every go-live, with how late we saw it
+{service_name="youtube-events"} | json | event_type="stream_live" | line_format "{{.channel_name}}: {{.title}} ({{.detection_delay_s}}s)"
+
+# warnings and errors
+{service_name="youtube-events"} | json | level=~"warn|error"
+
+# subscription health over time
+{service_name="youtube-events"} | json | msg="stats" | unwrap subs_expired | max_over_time([5m])
+
+# API quota use
+{service_name="youtube-events"} | json | msg="stats" | unwrap api_units_today | max_over_time([1h])
+
+# median detection delay for scheduled streams
+quantile_over_time(0.5, {service_name="youtube-events"} | json | event_type="stream_live" | unscheduled!="true" | unwrap detection_delay_s [1h])
+```
+
+Swap `service_name` for whichever label your shipper adds, such as `job` or `container`.

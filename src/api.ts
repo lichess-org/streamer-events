@@ -1,5 +1,9 @@
 // YouTube Data API v3 client. Every request costs 1 quota unit (default quota: 10,000/day).
 
+import { rootLog } from './log.ts';
+
+const log = rootLog.child({ component: 'api' });
+
 export const UA = 'youtube-events/1.0';
 const BASE = 'https://www.googleapis.com/youtube/v3';
 const BATCH = 50;
@@ -41,6 +45,8 @@ const quotaDay = () => new Date().toLocaleDateString('en-US', { timeZone: 'Ameri
 
 export class YouTubeApi {
   unitsToday = 0;
+  /** total calls since start */
+  calls = 0;
   private day = quotaDay();
 
   constructor(private key: string) {}
@@ -52,15 +58,31 @@ export class YouTubeApi {
 
     const today = quotaDay();
     if (today !== this.day) {
+      log.info('quota day rolled over', { previous_day: this.day, units_used: this.unitsToday });
       this.day = today;
       this.unitsToday = 0;
     }
     this.unitsToday++;
+    this.calls++;
 
-    const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) });
+    // never log `url`: it contains the API key
+    const ids = params.id?.split(',').length;
+    const started = performance.now();
+    let res: Response;
+    try {
+      res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) });
+    } catch (e) {
+      log.warn('api request failed', { endpoint: path, ids, duration_ms: ms(started), error: (e as Error).message });
+      throw e;
+    }
     const body: any = await res.json().catch(() => ({}));
-    if (!res.ok)
-      throw new ApiError(res.status, body?.error?.errors?.[0]?.reason, body?.error?.message ?? res.statusText);
+    const fields = { endpoint: path, status: res.status, ids, items: body?.items?.length, duration_ms: ms(started), units_today: this.unitsToday };
+    if (!res.ok) {
+      const err = new ApiError(res.status, body?.error?.errors?.[0]?.reason, body?.error?.message ?? res.statusText);
+      log.warn('api request error', { ...fields, error_reason: err.reason, error: body?.error?.message });
+      throw err;
+    }
+    log.debug('api request', fields);
     return body;
   }
 
@@ -104,6 +126,8 @@ export class YouTubeApi {
     return out;
   }
 }
+
+const ms = (since: number) => Math.round(performance.now() - since);
 
 function toVideoInfo(item: any): VideoInfo {
   const s = item.snippet ?? {};
