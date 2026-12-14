@@ -37,7 +37,7 @@ The channels to watch go in `channels.json`, next to `config.json`. To use anoth
 
 You only need credentials for the platforms you list: the YouTube API key for `youtube` entries, the Twitch app for `twitch` entries.
 
-If the same channel is listed for two Lichess users, the first entry wins and a warning is logged.
+If the same channel is listed for two Lichess users, the first entry wins. The `channels resolved` log line counts these as `duplicate_channels`, and `validate` lists them.
 
 ### Checking the channel list
 

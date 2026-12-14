@@ -221,6 +221,7 @@ export class Monitor {
     let looked = 0;
     let failed = 0;
     let otherTypes = 0;
+    let duplicates = 0;
     const byId: { lichess: string; channel: string; id: string; i: number }[] = [];
     const byHandle: { lichess: string; channel: string; handle: string; i: number }[] = [];
     // filled in as lookups finish, then added in list order so the first entry for a channel wins
@@ -280,12 +281,13 @@ export class Monitor {
         log.error('resolving handle failed', { lichess: e.lichess, input: e.channel, handle: e.handle, ...errFields(err) });
       }
     }
-    for (const f of found) if (f) this.addChannel(f.lichess, f.channel, f.ch);
+    for (const f of found) if (f && !this.addChannel(f.lichess, f.channel, f.ch)) duplicates++;
     log.info('channels resolved', {
       channels: this.channels.size,
       entries_from_cache: cached,
       entries_looked_up: looked,
       failed,
+      duplicate_channels: duplicates || undefined,
       other_types_skipped: otherTypes || undefined,
       api_units: this.api.unitsToday - unitsBefore,
       duration_ms: Date.now() - started,
@@ -293,22 +295,25 @@ export class Monitor {
     await this.saveState();
   }
 
-  private addChannel(lichess: string, input: string, found: ChannelInfo) {
+  /** Returns false if another lichess user already has this channel (the first entry wins). */
+  private addChannel(lichess: string, input: string, found: ChannelInfo): boolean {
     const ch = { channelId: found.channelId, name: found.name }; // keep the cached state small
     this.state.resolved[input] = ch;
     const owner = this.lichess.get(ch.channelId);
     if (owner && owner.toLowerCase() !== lichess.toLowerCase()) {
-      log.warn('channel listed for more than one lichess user; keeping the first', {
+      // expected with lila's data; counted in `channels resolved`, and `validate` lists them
+      log.debug('channel listed for more than one lichess user; keeping the first', {
         channel_id: ch.channelId,
         channel_name: ch.name,
         lichess: owner,
         also_listed_for: lichess,
       });
-      return;
+      return false;
     }
     this.channels.set(ch.channelId, ch);
     this.lichess.set(ch.channelId, lichess);
     log.debug('channel resolved', { lichess, input, channel_id: ch.channelId, channel_name: ch.name });
+    return true;
   }
 
   // ---------- subscriptions ----------
@@ -610,16 +615,18 @@ export class Monitor {
 
   private async observe(info: VideoInfo, initial: boolean) {
     const prev = this.state.tracked[info.videoId];
-    checkLog.debug('video observed', {
-      ...this.chFields(info.channelId),
-      video_id: info.videoId,
-      state: info.state,
-      previous_state: prev?.state,
-      initial,
-      scheduled_start: info.scheduledStart,
-      actual_start: info.actualStart,
-      actual_end: info.actualEnd,
-    });
+    // rechecks that find nothing new are most of all checks; log only first sightings and changes
+    if (prev?.state !== info.state)
+      checkLog.debug('video observed', {
+        ...this.chFields(info.channelId),
+        video_id: info.videoId,
+        state: info.state,
+        previous_state: prev?.state,
+        initial,
+        scheduled_start: info.scheduledStart,
+        actual_start: info.actualStart,
+        actual_end: info.actualEnd,
+      });
 
     if (!prev) {
       if (info.state === 'upcoming' && this.isStale(info, initial)) {

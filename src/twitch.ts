@@ -138,6 +138,7 @@ export class TwitchMonitor {
     }
 
     let failed = 0;
+    let duplicates = 0;
     for (const e of entries) {
       const userId = e.userId ?? byLogin.get(e.login!);
       const user = userId && byId.get(userId);
@@ -148,15 +149,17 @@ export class TwitchMonitor {
       }
       const owner = this.channels.get(userId);
       if (owner) {
-        if (owner.lichess.toLowerCase() !== e.lichess.toLowerCase())
-          log.warn('channel listed for more than one lichess user; keeping the first', { ...this.chFields(userId), also_listed_for: e.lichess });
+        if (owner.lichess.toLowerCase() !== e.lichess.toLowerCase()) {
+          duplicates++;
+          log.debug('channel listed for more than one lichess user; keeping the first', { ...this.chFields(userId), also_listed_for: e.lichess });
+        }
         continue;
       }
       this.channels.set(userId, { ...user, lichess: e.lichess });
       this.state.users[userId] = user;
       this.dirty = true;
     }
-    log.info('channels resolved', { channels: this.channels.size, failed, duration_ms: Date.now() - started });
+    log.info('channels resolved', { channels: this.channels.size, failed, duplicate_channels: duplicates || undefined, duration_ms: Date.now() - started });
   }
 
   // ---------- subscriptions ----------
