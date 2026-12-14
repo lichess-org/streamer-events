@@ -110,7 +110,8 @@ interface State {
 
 const SEEN_CAP = 50_000;
 const DROP_UPCOMING_AFTER = 7 * 24 * 3600_000;
-const VERIFY_TIMEOUT = 10 * 60_000;
+// the hub verified 90% of subscriptions within 15 min and all within 25 min on a 2,300-channel run
+const VERIFY_TIMEOUT = 30 * 60_000;
 const SUBSCRIBE_GAP = 200; // ms between hub requests
 const QUOTA_WARN = 8000;
 const MAX_PER_FLUSH = 500; // 10 API calls
