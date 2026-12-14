@@ -258,11 +258,18 @@ export class YouTubeMonitor {
   private async subscriptionLoop() {
     const removed = Object.keys(this.state.subs).filter(id => !this.channels.has(id));
     if (removed.length) subLog.info('unsubscribing channels removed from config', { count: removed.length });
+    let kept = 0;
     for (const id of removed) {
-      await this.hub('unsubscribe', id);
+      if (this.stopped) return;
+      // keep a failed one so the next start tries again; it isn't renewed, so its lease runs out anyway
+      if (!(await this.hub('unsubscribe', id))) {
+        kept++;
+        continue;
+      }
       delete this.state.subs[id];
       this.store.dirty = true;
     }
+    if (kept) subLog.warn('some unsubscribe requests failed; will retry on next start', { failed: kept, total: removed.length });
     while (!this.stopped) {
       try {
         const now = Date.now();
