@@ -292,9 +292,15 @@ export class TwitchMonitor {
       subLog.debug('ignored duplicate EventSub message', { message_id: id, message_type: type });
       return [new Response(null, { status: 204 }), { message_type: type, duplicate: true }];
     }
+    let msg: any;
+    try {
+      msg = JSON.parse(body);
+    } catch (e) {
+      subLog.warn('EventSub message is not valid JSON', { message_id: id, message_type: type, bytes: body.length, ...errFields(e) });
+      return [new Response('invalid JSON', { status: 400 }), { message_type: type }];
+    }
+    // only once it parses: Twitch resends a failed message with the same id
     this.seenMessages.set(id, Date.now());
-
-    const msg = JSON.parse(body);
     const sub = msg.subscription ?? {};
     const userId: string | undefined = sub.condition?.broadcaster_user_id;
     const f = { message_type: type, subscription_id: sub.id, subscription_type: sub.type, ...this.chFields(userId ?? '') };
