@@ -4,7 +4,7 @@ import { TwitchMonitor } from './src/twitch.ts';
 import { EventSink } from './src/events.ts';
 import { startServer, type Route } from './src/server.ts';
 import { loadConfig } from './src/config.ts';
-import { parseConfigEntry } from './src/channels.ts';
+import { splitChannels } from './src/channels.ts';
 import { errFields, rootLog, setLogLevel } from './src/log.ts';
 
 // usage: bun index.ts [config.json]
@@ -33,9 +33,9 @@ try {
 
 if (!process.env.LOG_LEVEL) setLogLevel(cfg.logLevel);
 
-const kinds = (cfg.channels as unknown[]).map(raw => parseConfigEntry(raw).kind);
-const hasYouTube = kinds.some(k => k === 'id' || k === 'handle');
-const hasTwitch = kinds.includes('twitch');
+const lists = splitChannels(cfg.channels);
+const hasYouTube = lists.youtube.length > 0;
+const hasTwitch = lists.twitch.length > 0;
 
 const missing = [
   !cfg.channels.length && `channels (${cfg.channelsFile} is empty)`,
@@ -53,18 +53,20 @@ if (!cfg.publicUrl.startsWith('https://'))
   log.warn('publicUrl is not https; pushes and their signatures will travel in plain text', { public_url: cfg.publicUrl });
 
 const sink = new EventSink(cfg);
+for (const s of lists.skipped) log.warn('skipping invalid channel entry', s);
 log.info('starting', {
   channels_file: cfg.channelsFile,
-  youtube: hasYouTube,
-  twitch: hasTwitch,
+  youtube_entries: lists.youtube.length,
+  twitch_entries: lists.twitch.length,
+  skipped_entries: lists.skipped.length,
   port: cfg.port,
   webhook: !!cfg.webhook,
   event_file: cfg.eventFile || undefined,
 });
 
 try {
-  const youtube = hasYouTube ? new Monitor(cfg, sink) : undefined;
-  const twitch = hasTwitch ? new TwitchMonitor(cfg, sink) : undefined;
+  const youtube = hasYouTube ? new Monitor(cfg, lists.youtube, sink) : undefined;
+  const twitch = hasTwitch ? new TwitchMonitor(cfg, lists.twitch, sink) : undefined;
   if (twitch) {
     const u = new URL(twitch.callback);
     if (u.protocol !== 'https:' || (u.port && u.port !== '443'))

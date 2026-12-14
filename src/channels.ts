@@ -59,6 +59,34 @@ export function parseTwitch(raw: string): { userId: string } | { login: string }
   return { login: input.toLowerCase() };
 }
 
+export type YouTubeEntry = Extract<ConfigEntry, { kind: 'id' | 'handle' }>;
+export type TwitchEntry = Extract<ConfigEntry, { kind: 'twitch' }>;
+
+export interface ChannelLists {
+  /** in list order: for each platform, the first entry for a channel wins */
+  youtube: YouTubeEntry[];
+  twitch: TwitchEntry[];
+  /** entries that can't be monitored, with the reason */
+  skipped: { input: string; lichess?: string; reason: string }[];
+}
+
+/** Parses the whole channel list once and splits it by platform. */
+export function splitChannels(raw: unknown[]): ChannelLists {
+  const out: ChannelLists = { youtube: [], twitch: [], skipped: [] };
+  for (const item of raw) {
+    const e = parseConfigEntry(item);
+    if (e.kind === 'id' || e.kind === 'handle') out.youtube.push(e);
+    else if (e.kind === 'twitch') out.twitch.push(e);
+    else
+      out.skipped.push({
+        input: describeEntry(item),
+        lichess: e.lichess,
+        reason: e.kind === 'other_type' ? `type "${e.type}" is not supported; use "youtube" or "twitch"` : e.reason,
+      });
+  }
+  return out;
+}
+
 /** short description of an entry for logs and reports */
 export function describeEntry(raw: unknown): string {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {

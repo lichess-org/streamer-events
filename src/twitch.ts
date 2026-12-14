@@ -6,7 +6,7 @@
 
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { parseConfigEntry, describeEntry } from './channels.ts';
+import type { TwitchEntry } from './channels.ts';
 import { TwitchApi, TwitchApiError, type Subscription } from './twitch-api.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { Config } from './monitor.ts';
@@ -69,6 +69,7 @@ export class TwitchMonitor {
 
   constructor(
     private cfg: Config,
+    private entries: TwitchEntry[],
     private sink: EventSink,
   ) {
     this.api = new TwitchApi(cfg.twitchClientId ?? '', cfg.twitchClientSecret ?? '');
@@ -113,13 +114,7 @@ export class TwitchMonitor {
 
   private async resolveChannels() {
     const started = Date.now();
-    const entries: { lichess: string; channel: string; userId?: string; login?: string }[] = [];
-    for (const raw of this.cfg.channels as unknown[]) {
-      const e = parseConfigEntry(raw);
-      if (e.kind === 'twitch') entries.push(e);
-      else if (e.kind === 'invalid' && typeof raw === 'object' && (raw as any)?.type === 'twitch')
-        log.warn('invalid channel entry', { input: describeEntry(raw), lichess: e.lichess, reason: e.reason });
-    }
+    const entries = this.entries;
     const ids = [...new Set(entries.flatMap(e => (e.userId ? [e.userId] : [])))];
     const logins = [...new Set(entries.flatMap(e => (e.login ? [e.login] : [])))];
 

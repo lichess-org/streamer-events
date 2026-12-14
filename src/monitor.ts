@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { ApiError, YouTubeApi, type ChannelInfo, type VideoInfo, type VideoState } from './api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
-import { describeEntry, mapConcurrent, parseConfigEntry, type ChannelConfig } from './channels.ts';
+import { mapConcurrent, type ChannelConfig, type YouTubeEntry } from './channels.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { EventSink, EventType, MonitorEvent } from './events.ts';
 
@@ -157,6 +157,7 @@ export class Monitor {
 
   constructor(
     private cfg: Config,
+    private entries: YouTubeEntry[],
     private sink: EventSink,
   ) {
     this.api = new YouTubeApi(cfg.apiKey);
@@ -170,8 +171,7 @@ export class Monitor {
   /** Loads state and resolves channels. Call before the callback server starts. */
   async init() {
     log.info('starting', {
-      channels_configured: this.cfg.channels.length,
-      channels_file: this.cfg.channelsFile,
+      entries: this.entries.length,
       public_url: this.cfg.publicUrl,
       port: this.cfg.port,
       lease_seconds: this.cfg.leaseSeconds,
@@ -217,26 +217,12 @@ export class Monitor {
     let cached = 0;
     let looked = 0;
     let failed = 0;
-    let otherTypes = 0;
     let duplicates = 0;
     const byId: { lichess: string; channel: string; id: string; i: number }[] = [];
     const byHandle: { lichess: string; channel: string; handle: string; i: number }[] = [];
     // filled in as lookups finish, then added in list order so the first entry for a channel wins
     const found: { lichess: string; channel: string; ch: ChannelInfo }[] = [];
-    for (const [i, raw] of (this.cfg.channels as unknown[]).entries()) {
-      const e = parseConfigEntry(raw);
-      if (e.kind === 'invalid') {
-        if ((raw as { type?: unknown } | null)?.type === 'twitch') continue; // the Twitch monitor reports these
-        failed++;
-        log.warn('invalid channel entry', { input: describeEntry(raw), lichess: e.lichess, reason: e.reason });
-        continue;
-      }
-      if (e.kind === 'twitch') continue; // handled by the Twitch monitor
-      if (e.kind === 'other_type') {
-        otherTypes++;
-        log.warn('skipping channel entry with unsupported type', { lichess: e.lichess, channel: e.channel, type: e.type });
-        continue;
-      }
+    for (const [i, e] of this.entries.entries()) {
       const hit = this.state.resolved[e.channel];
       if (hit) {
         found[i] = { lichess: e.lichess, channel: e.channel, ch: hit };
@@ -285,7 +271,6 @@ export class Monitor {
       entries_looked_up: looked,
       failed,
       duplicate_channels: duplicates || undefined,
-      other_types_skipped: otherTypes || undefined,
       api_units: this.api.unitsToday - unitsBefore,
       duration_ms: Date.now() - started,
     });
