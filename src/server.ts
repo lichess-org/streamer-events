@@ -2,6 +2,7 @@
 
 import type { Server } from 'bun';
 import { errFields, rootLog, type Fields } from './log.ts';
+import { ms } from './util.ts';
 
 const log = rootLog.child({ component: 'http' });
 
@@ -24,13 +25,14 @@ export function startServer(port: number, routes: Map<string, Route>): Server<un
         log.error('request handler error', { method: req.method, path: url.pathname, ...errFields(e, { stack: true }) });
         res = new Response('error', { status: 500 });
       }
-      log.debug('http request', {
+      // 5xx means a request we should have handled failed; everything else is routine
+      (res.status >= 500 ? log.warn : log.debug)('http request', {
         method: req.method,
         path: url.pathname,
         status: res.status,
         remote_addr: server.requestIP(req)?.address,
         user_agent: req.headers.get('user-agent') ?? undefined,
-        duration_ms: Math.round(performance.now() - started),
+        duration_ms: ms(started),
         ...extra,
       });
       return res;
