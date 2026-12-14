@@ -4,9 +4,10 @@
 // Only subscriptions this monitor created (recorded in its state file) or that point at its own
 // callback URL are ever changed or deleted, so sharing a Twitch app with another service is safe.
 
-import { readFile, writeFile, rename } from 'node:fs/promises';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { TwitchEntry } from './channels.ts';
+import { StateFile } from './state.ts';
+import { countBy } from './util.ts';
 import { TwitchApi, TwitchApiError, type Subscription } from './twitch-api.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { Config } from './monitor.ts';
@@ -57,12 +58,11 @@ export class TwitchMonitor {
   readonly callback: string;
   readonly path: string;
   private secret = '';
-  private state: TwitchState = { users: {}, subs: {}, live: {}, checked: [] };
+  private store: StateFile<TwitchState>;
   /** configured channels: user id -> names */
   private channels = new Map<string, { login: string; name: string; lichess: string }>();
   private recentlyEnded = new Map<string, number>();
   private seenMessages = new Map<string, number>();
-  private dirty = false;
   private resyncTimer?: ReturnType<typeof setTimeout>;
   private counters = zeroCounters();
   private startedAt = Date.now();
@@ -75,6 +75,11 @@ export class TwitchMonitor {
     this.api = new TwitchApi(cfg.twitchClientId ?? '', cfg.twitchClientSecret ?? '');
     this.callback = twitchCallback(cfg);
     this.path = new URL(this.callback).pathname;
+    this.store = new StateFile<TwitchState>(cfg.twitchStateFile, { users: {}, subs: {}, live: {}, checked: [] });
+  }
+
+  private get state() {
+    return this.store.data;
   }
 
   /** Loads state and resolves channels. Call before the callback server starts. */
@@ -84,7 +89,12 @@ export class TwitchMonitor {
       sync_interval_s: this.cfg.twitchSyncInterval,
       state_file: this.cfg.twitchStateFile,
     });
-    await this.loadState();
+    if (await this.store.load())
+      log.info('state loaded', {
+        file: this.store.file,
+        subscriptions: Object.keys(this.state.subs).length,
+        live: Object.keys(this.state.live).length,
+      });
     this.secret = this.cfg.twitchSecret ?? this.state.secret ?? randomBytes(24).toString('hex');
     if (this.secret.length < 10 || this.secret.length > 100) throw new Error('twitchSecret must be 10–100 characters');
     if (!this.cfg.twitchSecret && !this.state.secret) log.info('generated a new EventSub signing secret');
@@ -97,7 +107,7 @@ export class TwitchMonitor {
 
   /** Syncs subscriptions and live status. Call once the callback server is up. */
   run() {
-    setInterval(() => this.dirty && this.saveState(), 5000);
+    this.store.autosave();
     if (this.cfg.statsInterval > 0) setInterval(() => this.logStats(), this.cfg.statsInterval * 1000);
     setInterval(() => this.pruneMemory(), 60_000);
     this.syncSubscriptionsSafely();
@@ -107,7 +117,7 @@ export class TwitchMonitor {
   }
 
   async stop() {
-    await this.saveState();
+    await this.store.save();
   }
 
   // ---------- channels ----------
@@ -152,7 +162,7 @@ export class TwitchMonitor {
       }
       this.channels.set(userId, { ...user, lichess: e.lichess });
       this.state.users[userId] = user;
-      this.dirty = true;
+      this.store.dirty = true;
     }
     log.info('channels resolved', { channels: this.channels.size, failed, duplicate_channels: duplicates || undefined, duration_ms: Date.now() - started });
   }
@@ -214,7 +224,7 @@ export class TwitchMonitor {
       try {
         await this.api.unsubscribe(s.id);
         delete this.state.subs[s.id];
-        this.dirty = true;
+        this.store.dirty = true;
         deleted++;
       } catch (e) {
         subLog.warn('deleting subscription failed', { subscription_id: s.id, type: s.type, ...this.chFields(s.userId ?? ''), ...errFields(e) });
@@ -227,7 +237,7 @@ export class TwitchMonitor {
       try {
         const { sub } = await this.api.subscribe(type, userId, this.callback, this.secret);
         this.state.subs[sub.id] = { userId, type, callback: this.callback };
-        this.dirty = true;
+        this.store.dirty = true;
         created++;
         subLog.debug('subscription created', { subscription_id: sub.id, type, status: sub.status, ...this.chFields(userId) });
       } catch (e) {
@@ -241,7 +251,7 @@ export class TwitchMonitor {
       }
       if ((i + 1) % 200 === 0) subLog.info('subscription progress', { done: i + 1, total: toCreate.length, failed });
     }
-    await this.saveState();
+    await this.store.save();
     subLog.info('subscriptions synced', { created, deleted, failed, duration_ms: Date.now() - started });
     if (failed) this.scheduleResync(10 * 60_000);
   }
@@ -285,7 +295,7 @@ export class TwitchMonitor {
         return [new Response('unwanted subscription', { status: 403 }), f];
       }
       this.state.subs[sub.id] = { userId, type: sub.type, callback: this.callback };
-      this.dirty = true;
+      this.store.dirty = true;
       this.counters.verifications++;
       subLog.info('subscription verified', f);
       return [new Response(msg.challenge, { headers: { 'Content-Type': 'text/plain' } }), f];
@@ -294,7 +304,7 @@ export class TwitchMonitor {
     if (type === 'revocation') {
       this.counters.revocations++;
       delete this.state.subs[sub.id];
-      this.dirty = true;
+      this.store.dirty = true;
       subLog.warn('subscription revoked by Twitch', { ...f, status: sub.status });
       // Twitch gives up after repeated delivery failures; recreate once things settle
       if (sub.status === 'notification_failures_exceeded' && userId && this.channels.has(userId)) this.scheduleResync(60_000);
@@ -333,7 +343,7 @@ export class TwitchMonitor {
 
     const live: LiveStream = { streamId: ev.id, title: '', category: '', startedAt: ev.started_at, detectedAt: Date.now() };
     this.state.live[userId] = live;
-    this.dirty = true;
+    this.store.dirty = true;
     // stream.online carries no title; the channel endpoint has it immediately
     try {
       const info = await this.api.channel(userId);
@@ -361,7 +371,7 @@ export class TwitchMonitor {
       const prev = this.state.live[s.userId];
       if (prev?.streamId === s.id) {
         Object.assign(prev, { title: s.title, category: s.category });
-        this.dirty = true;
+        this.store.dirty = true;
         continue;
       }
       if (prev) {
@@ -369,21 +379,21 @@ export class TwitchMonitor {
         ended++;
       }
       this.state.live[s.userId] = { streamId: s.id, title: s.title, category: s.category, startedAt: s.startedAt, detectedAt: Date.now() };
-      this.dirty = true;
+      this.store.dirty = true;
       wentLive++;
       await this.emitLive(s.userId, !checked.has(s.userId), 'sync');
     }
     for (const [userId, live] of Object.entries(this.state.live)) {
       if (!this.channels.has(userId)) {
         delete this.state.live[userId];
-        this.dirty = true;
+        this.store.dirty = true;
       } else if (!current.has(userId) && Date.now() - live.detectedAt > SYNC_GRACE) {
         await this.endStream(userId, 'not_live_in_sync');
         ended++;
       }
     }
     this.state.checked = ids;
-    this.dirty = true;
+    this.store.dirty = true;
     (startup || wentLive || ended ? log.info : log.debug)('live status checked', {
       channels: ids.length,
       live: Object.keys(this.state.live).length,
@@ -401,7 +411,7 @@ export class TwitchMonitor {
     if (!live) return log.debug('offline for a stream we did not know was live', { ...this.chFields(userId), cause });
     delete this.state.live[userId];
     this.recentlyEnded.set(live.streamId, Date.now());
-    this.dirty = true;
+    this.store.dirty = true;
     await this.emit('stream_ended', userId, live, { actualEnd: new Date().toISOString() }, { cause });
   }
 
@@ -444,7 +454,7 @@ export class TwitchMonitor {
     ch.login = login;
     ch.name = name || login;
     this.state.users[userId] = { login: ch.login, name: ch.name };
-    this.dirty = true;
+    this.store.dirty = true;
   }
 
   private chFields(userId: string): Fields {
@@ -472,35 +482,6 @@ export class TwitchMonitor {
     });
     this.counters = zeroCounters();
   }
-
-  private async loadState() {
-    try {
-      this.state = { ...this.state, ...JSON.parse(await readFile(this.cfg.twitchStateFile, 'utf8')) };
-      log.info('state loaded', {
-        file: this.cfg.twitchStateFile,
-        subscriptions: Object.keys(this.state.subs).length,
-        live: Object.keys(this.state.live).length,
-      });
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-        log.error('state file unreadable', { file: this.cfg.twitchStateFile, ...errFields(e) });
-        throw e;
-      }
-      log.info('no state file; starting fresh', { file: this.cfg.twitchStateFile });
-    }
-  }
-
-  private async saveState() {
-    this.dirty = false;
-    const tmp = `${this.cfg.twitchStateFile}.tmp`;
-    try {
-      await writeFile(tmp, JSON.stringify(this.state));
-      await rename(tmp, this.cfg.twitchStateFile);
-    } catch (e) {
-      this.dirty = true;
-      log.error('saving state failed', { file: this.cfg.twitchStateFile, ...errFields(e) });
-    }
-  }
 }
 
 /** The EventSub callback URL: twitchPublicUrl, or /eventsub on publicUrl's host. */
@@ -512,10 +493,4 @@ function deleteReason(s: Subscription, m: TwitchMonitor): string {
   if (s.callback !== m.callback) return 'old_callback_url';
   if (!HEALTHY.has(s.status)) return s.status;
   return 'channel_removed_or_duplicate';
-}
-
-function countBy(xs: string[]): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const x of xs) out[x] = (out[x] ?? 0) + 1;
-  return out;
 }

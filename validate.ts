@@ -10,7 +10,8 @@
 
 import { ApiError, YouTubeApi, type ChannelInfo } from './src/api.ts';
 import { loadConfig } from './src/config.ts';
-import { describeEntry, mapConcurrent, parseConfigEntry } from './src/channels.ts';
+import { describeEntry, parseConfigEntry } from './src/channels.ts';
+import { mapConcurrent } from './src/util.ts';
 import { setLogLevel } from './src/log.ts';
 import { TwitchApi, TwitchApiError } from './src/twitch-api.ts';
 

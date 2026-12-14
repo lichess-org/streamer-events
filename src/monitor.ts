@@ -1,9 +1,10 @@
-import { readFile, writeFile, rename } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { ApiError, YouTubeApi, type ChannelInfo, type VideoInfo, type VideoState } from './api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
-import { mapConcurrent, type ChannelConfig, type YouTubeEntry } from './channels.ts';
+import type { ChannelConfig, YouTubeEntry } from './channels.ts';
+import { StateFile } from './state.ts';
+import { countBy, mapConcurrent } from './util.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { EventSink, EventType, MonitorEvent } from './events.ts';
 
@@ -119,7 +120,6 @@ const log = rootLog.child({ component: 'monitor' });
 const subLog = rootLog.child({ component: 'websub' });
 const sweepLog = rootLog.child({ component: 'sweep' });
 const checkLog = rootLog.child({ component: 'checks' });
-const stateLog = rootLog.child({ component: 'state' });
 
 /** counters reset at every `stats` line */
 const zeroCounters = () => ({
@@ -141,7 +141,7 @@ export class Monitor {
   private channels = new Map<string, ChannelInfo>();
   /** channel id -> Lichess username */
   private lichess = new Map<string, string>();
-  private state: State = { resolved: {}, swept: [], subs: {}, tracked: {}, seen: [] };
+  private store: StateFile<State>;
   private seen = new Set<string>();
   private secret = '';
   private callbackPath: string;
@@ -151,7 +151,6 @@ export class Monitor {
   private flushing = false;
   private apiPausedUntil = 0;
   private quotaWarned = false;
-  private dirty = false;
   private counters = zeroCounters();
   private startedAt = Date.now();
 
@@ -161,7 +160,12 @@ export class Monitor {
     private sink: EventSink,
   ) {
     this.api = new YouTubeApi(cfg.apiKey);
+    this.store = new StateFile<State>(cfg.stateFile, { resolved: {}, swept: [], subs: {}, tracked: {}, seen: [] });
     this.callbackPath = new URL(cfg.publicUrl).pathname;
+  }
+
+  private get state() {
+    return this.store.data;
   }
 
   get path() {
@@ -183,7 +187,16 @@ export class Monitor {
       state_file: this.cfg.stateFile,
     });
 
-    await this.loadState();
+    if (await this.store.load()) {
+      this.seen = new Set(this.state.seen);
+      log.info('state loaded', {
+        file: this.store.file,
+        resolved_channels: Object.keys(this.state.resolved).length,
+        subscriptions: Object.keys(this.state.subs).length,
+        tracked: Object.keys(this.state.tracked).length,
+        seen_videos: this.seen.size,
+      });
+    }
     this.secret = this.cfg.secret ?? this.state.secret ?? randomBytes(24).toString('hex');
     if (!this.cfg.secret && !this.state.secret) log.info('generated a new push signing secret');
     this.state.secret = this.secret;
@@ -202,7 +215,7 @@ export class Monitor {
   run() {
     for (const id of Object.keys(this.state.tracked)) this.nextCheck.set(id, Date.now());
     setInterval(() => this.flush(), 1000);
-    setInterval(() => this.dirty && this.saveState(), 5000);
+    this.store.autosave();
     if (this.cfg.statsInterval > 0) setInterval(() => this.logStats(), this.cfg.statsInterval * 1000);
     this.subscriptionLoop();
     if (this.cfg.startupSweep) this.sweep();
@@ -274,7 +287,7 @@ export class Monitor {
       api_units: this.api.unitsToday - unitsBefore,
       duration_ms: Date.now() - started,
     });
-    await this.saveState();
+    await this.store.save();
   }
 
   /** Returns false if another lichess user already has this channel (the first entry wins). */
@@ -306,7 +319,7 @@ export class Monitor {
     for (const id of removed) {
       await this.hub('unsubscribe', id);
       delete this.state.subs[id];
-      this.dirty = true;
+      this.store.dirty = true;
     }
     for (;;) {
       try {
@@ -330,7 +343,7 @@ export class Monitor {
         }
         if (due.length) {
           const reasons = countBy(due.map(d => d.reason));
-          subLog.info('sending subscription requests', { count: due.length, ...prefix('reason_', reasons) });
+          subLog.info('sending subscription requests', { count: due.length, reasons });
           const started = Date.now();
           let ok = 0;
           for (const { id, reason } of due) {
@@ -360,7 +373,7 @@ export class Monitor {
       subLog.debug('hub request accepted', { mode, reason, ...this.chFields(channelId), duration_ms: Date.now() - started });
       if (mode === 'subscribe') {
         this.state.subs[channelId] = { ...this.state.subs[channelId], requestedAt: Date.now() };
-        this.dirty = true;
+        this.store.dirty = true;
       }
       return true;
     } catch (e) {
@@ -386,7 +399,7 @@ export class Monitor {
         const renewAt = now + leaseS * 1000 * (0.6 + Math.random() * 0.25);
         const prev = this.state.subs[channelId];
         this.state.subs[channelId] = { leaseExpiresAt: now + leaseS * 1000, renewAt };
-        this.dirty = true;
+        this.store.dirty = true;
         this.counters.verifications++;
         subLog.info('subscription verified', {
           ...f,
@@ -479,7 +492,7 @@ export class Monitor {
       if (++done % 250 === 0) sweepLog.info('startup sweep progress', { done, total: ids.length, queued, failed });
     });
     this.state.swept = [...swept];
-    this.dirty = true;
+    this.store.dirty = true;
     sweepLog.info('startup sweep finished', { channels: ids.length, failed, videos_queued: queued, duration_ms: Date.now() - started });
   }
 
@@ -633,7 +646,7 @@ export class Monitor {
       if (info.scheduledStart && info.scheduledStart !== prev.scheduledStart) {
         const from = prev.scheduledStart;
         prev.scheduledStart = info.scheduledStart;
-        this.dirty = true;
+        this.store.dirty = true;
         await this.emit('stream_rescheduled', info, {}, { previous_scheduled_start: from });
       } else if (Date.now() - this.upcomingSince(prev) > DROP_UPCOMING_AFTER) {
         checkLog.info('dropping scheduled stream that never started', {
@@ -647,7 +660,7 @@ export class Monitor {
       }
     } else if (prev.state === 'upcoming' && info.state === 'live') {
       prev.state = 'live';
-      this.dirty = true;
+      this.store.dirty = true;
       await this.emitLive(info, !prev.wasScheduled, false);
     } else if (prev.state === 'upcoming' && info.state === 'ended') {
       checkLog.warn('stream went live and ended between checks', { ...this.chFields(info.channelId), video_id: info.videoId });
@@ -698,7 +711,7 @@ export class Monitor {
       wasScheduled,
       trackedAt: Date.now(),
     };
-    this.dirty = true;
+    this.store.dirty = true;
     checkLog.debug('tracking stream', { ...this.chFields(info.channelId), video_id: info.videoId, state: info.state });
     this.schedule(info.videoId);
   }
@@ -772,7 +785,7 @@ export class Monitor {
     this.seen.add(id);
     this.state.seen.push(id);
     if (this.state.seen.length > SEEN_CAP) this.seen.delete(this.state.seen.shift()!);
-    this.dirty = true;
+    this.store.dirty = true;
   }
 
   private name(channelId: string) {
@@ -783,53 +796,8 @@ export class Monitor {
     return { lichess: this.lichess.get(channelId), channel_id: channelId, channel_name: this.channels.get(channelId)?.name };
   }
 
-  private async loadState() {
-    try {
-      this.state = { ...this.state, ...JSON.parse(await readFile(this.cfg.stateFile, 'utf8')) };
-      this.seen = new Set(this.state.seen);
-      stateLog.info('state loaded', {
-        file: this.cfg.stateFile,
-        resolved_channels: Object.keys(this.state.resolved).length,
-        subscriptions: Object.keys(this.state.subs).length,
-        tracked: Object.keys(this.state.tracked).length,
-        seen_videos: this.seen.size,
-      });
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-        stateLog.error('state file unreadable', { file: this.cfg.stateFile, ...errFields(e) });
-        throw e;
-      }
-      stateLog.info('no state file; starting fresh', { file: this.cfg.stateFile });
-    }
-  }
-
-  private async saveState() {
-    this.dirty = false;
-    const started = Date.now();
-    const tmp = `${this.cfg.stateFile}.tmp`;
-    try {
-      const json = JSON.stringify(this.state);
-      await writeFile(tmp, json);
-      await rename(tmp, this.cfg.stateFile);
-      stateLog.debug('state saved', { bytes: json.length, duration_ms: Date.now() - started });
-    } catch (e) {
-      this.dirty = true;
-      stateLog.error('saving state failed', { file: this.cfg.stateFile, ...errFields(e) });
-    }
-  }
-
   /** Saves state; call on shutdown. */
   async stop() {
-    await this.saveState();
+    await this.store.save();
   }
 }
-
-// ---------- helpers ----------
-
-function countBy(xs: string[]): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const x of xs) out[x] = (out[x] ?? 0) + 1;
-  return out;
-}
-
-const prefix = (p: string, o: Record<string, number>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [p + k, v]));

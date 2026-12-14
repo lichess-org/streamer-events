@@ -153,15 +153,3 @@ function safeDecode(s: string): string {
     return s;
   }
 }
-
-export async function mapConcurrent<T>(items: T[], limit: number, fn: (item: T, index: number) => Promise<void>) {
-  let i = 0;
-  await Promise.all(
-    Array.from({ length: limit }, async () => {
-      while (i < items.length) {
-        const n = i++;
-        await fn(items[n]!, n);
-      }
-    }),
-  );
-}
