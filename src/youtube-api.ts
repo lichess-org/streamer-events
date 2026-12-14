@@ -1,7 +1,7 @@
 // YouTube Data API v3 client. Every request costs 1 quota unit (default quota: 10,000/day).
 
 import { rootLog } from './log.ts';
-import { UA } from './util.ts';
+import { ms, UA } from './util.ts';
 
 const log = rootLog.child({ component: 'youtube_api' });
 
@@ -160,8 +160,6 @@ export class YouTubeApi {
     return out;
   }
 }
-
-const ms = (since: number) => Math.round(performance.now() - since);
 
 // channels.list costs 1 unit whichever parts are requested
 const CHANNEL_FIELDS = 'items(id,snippet(title,customUrl),statistics(videoCount))';

@@ -2,7 +2,7 @@
 // Rate limit: 800 points/minute per app; every call here costs 1 point.
 
 import { rootLog } from './log.ts';
-import { UA } from './util.ts';
+import { ms, UA } from './util.ts';
 
 const log = rootLog.child({ component: 'twitch_api' });
 
@@ -219,5 +219,3 @@ export class TwitchApi {
 function toSub(s: any): Subscription {
   return { id: s.id, status: s.status, type: s.type, userId: s.condition?.broadcaster_user_id, callback: s.transport?.callback };
 }
-
-const ms = (started: number) => Math.round(performance.now() - started);

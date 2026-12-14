@@ -1,10 +1,9 @@
-import { randomBytes } from 'node:crypto';
 import { ApiError, YouTubeApi, msUntilQuotaReset, type ChannelInfo, type QuotaUsage, type VideoInfo, type VideoState } from './youtube-api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
 import type { YouTubeEntry } from './channels.ts';
 import { StateFile } from './state.ts';
-import { countBy, mapConcurrent } from './util.ts';
+import { countBy, mapConcurrent, signingSecret } from './util.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { EventSink, EventType, MonitorEvent } from './events.ts';
 import type { Config } from './config.ts';
@@ -142,9 +141,9 @@ export class YouTubeMonitor {
         api_units_today: this.api.unitsToday,
       });
     }
-    this.secret = this.cfg.secret ?? this.state.secret ?? randomBytes(24).toString('hex');
-    if (!this.cfg.secret && !this.state.secret) log.info('generated a new push signing secret');
-    this.state.secret = this.secret;
+    const { secret, generated } = signingSecret(this.cfg.secret, this.state.secret);
+    if (generated) log.info('generated a new push signing secret');
+    this.secret = this.state.secret = secret;
     if (this.state.callback && this.state.callback !== this.cfg.publicUrl && Object.keys(this.state.subs).length) {
       // the hub would keep pushing to the old URL until each lease ran out (days)
       subLog.info('PUBLIC_URL changed; resubscribing every channel', { previous: this.state.callback, current: this.cfg.publicUrl });

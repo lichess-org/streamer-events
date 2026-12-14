@@ -1,5 +1,16 @@
+import { randomBytes } from 'node:crypto';
+
 /** User-Agent for every outgoing request. */
 export const UA = 'lichess.org-streamer-events/1.0';
+
+/** Whole milliseconds since `started`, a performance.now() reading. */
+export const ms = (started: number) => Math.round(performance.now() - started);
+
+/** The configured signing secret, else the one saved in state, else a new random one. */
+export function signingSecret(configured: string | undefined, saved: string | undefined): { secret: string; generated: boolean } {
+  const secret = configured ?? saved;
+  return secret ? { secret, generated: false } : { secret: randomBytes(24).toString('hex'), generated: true };
+}
 
 /** Counts how often each string occurs. */
 export function countBy(xs: string[]): Record<string, number> {

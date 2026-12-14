@@ -4,10 +4,10 @@
 // Only subscriptions this monitor created (recorded in its state file) or that point at its own
 // callback URL are ever changed or deleted, so sharing a Twitch app with another service is safe.
 
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TwitchEntry } from './channels.ts';
 import { StateFile } from './state.ts';
-import { countBy } from './util.ts';
+import { countBy, signingSecret } from './util.ts';
 import { TwitchApi, TwitchApiError, type Subscription } from './twitch-api.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { Config } from './config.ts';
@@ -100,10 +100,10 @@ export class TwitchMonitor {
         subscriptions: Object.keys(this.state.subs).length,
         live: Object.keys(this.state.live).length,
       });
-    this.secret = this.cfg.twitchSecret ?? this.state.secret ?? randomBytes(24).toString('hex');
-    if (this.secret.length < 10 || this.secret.length > 100) throw new Error('TWITCH_SECRET must be 10–100 characters');
-    if (!this.cfg.twitchSecret && !this.state.secret) log.info('generated a new EventSub signing secret');
-    this.state.secret = this.secret;
+    const { secret, generated } = signingSecret(this.cfg.twitchSecret, this.state.secret);
+    if (secret.length < 10 || secret.length > 100) throw new Error('TWITCH_SECRET must be 10–100 characters');
+    if (generated) log.info('generated a new EventSub signing secret');
+    this.secret = this.state.secret = secret;
 
     await this.api.auth();
     await this.resolveChannels();
