@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Checks every entry in the config's `channels` list against the YouTube Data API and prints a report.
+// Checks every entry in the channel list (channels.json) against the YouTube Data API and prints a report.
 //
 // usage: bun validate.ts [config.json] [--json] [--verbose]
 //   --json     machine-readable report on stdout
@@ -9,7 +9,7 @@
 
 import { ApiError, YouTubeApi, type ChannelInfo } from './src/api.ts';
 import { loadConfig } from './src/config.ts';
-import { mapConcurrent, parseEntry } from './src/channels.ts';
+import { describeEntry, mapConcurrent, parseConfigEntry } from './src/channels.ts';
 import { setLogLevel } from './src/log.ts';
 
 type ProblemCode =
@@ -19,7 +19,8 @@ type ProblemCode =
   | 'not_checked'
   | 'duplicate_entry'
   | 'duplicate_channel'
-  | 'no_videos';
+  | 'no_videos'
+  | 'other_type';
 
 const severity: Record<ProblemCode, 'error' | 'warning'> = {
   invalid_format: 'error',
@@ -29,6 +30,7 @@ const severity: Record<ProblemCode, 'error' | 'warning'> = {
   duplicate_entry: 'warning',
   duplicate_channel: 'warning',
   no_videos: 'warning',
+  other_type: 'warning',
 };
 
 const titles: Record<ProblemCode, string> = {
@@ -39,12 +41,15 @@ const titles: Record<ProblemCode, string> = {
   duplicate_entry: 'duplicate entry',
   duplicate_channel: 'duplicate channel',
   no_videos: 'no public videos',
+  other_type: 'not monitored',
 };
 
 interface Result {
   /** 1-based position in the channels list */
   index: number;
+  /** "lichess → channel" */
   input: string;
+  lichess?: string;
   status: 'ok' | 'error' | 'warning';
   problem?: ProblemCode;
   reason?: string;
@@ -78,15 +83,16 @@ let cfg;
 try {
   cfg = await loadConfig(configPath);
 } catch (e) {
-  fatal(`could not read ${configPath}: ${(e as Error).message}`);
+  const msg = (e as Error).message;
+  // loadConfig's own errors already name the file; JSON parse errors don't
+  fatal(msg.includes(configPath) || msg.startsWith('channel list') ? msg : `could not read ${configPath}: ${msg}`);
 }
-if (!Array.isArray(cfg.channels)) fatal('"channels" must be a list');
-if (!cfg.channels.length) fatal(`no channels listed in ${configPath}`);
+if (!cfg.channels.length) fatal(`no channels listed in ${cfg.channelsFile}`);
 if (!cfg.apiKey) fatal('no API key: set apiKey in the config or the YOUTUBE_API_KEY env var');
 
 const api = new YouTubeApi(cfg.apiKey);
 const entries: unknown[] = cfg.channels;
-const results: Result[] = entries.map((raw, i) => ({ index: i + 1, input: typeof raw === 'string' ? raw : JSON.stringify(raw), status: 'ok' }));
+const results: Result[] = entries.map((raw, i) => ({ index: i + 1, input: describeEntry(raw), status: 'ok' }));
 
 function flag(r: Result, problem: ProblemCode, reason: string) {
   r.status = severity[problem];
@@ -96,21 +102,24 @@ function flag(r: Result, problem: ProblemCode, reason: string) {
 
 // ---------- 1. format and duplicate entries ----------
 
+let handleEntries = 0;
 const firstByKey = new Map<string, Result>();
 const idLookups = new Map<string, Result[]>();
 const handleLookups = new Map<string, Result[]>();
 
 for (const [i, raw] of entries.entries()) {
   const r = results[i]!;
-  if (typeof raw !== 'string') {
-    flag(r, 'invalid_format', 'entry is not a string');
-    continue;
-  }
-  const entry = parseEntry(raw);
+  const entry = parseConfigEntry(raw);
+  r.lichess = entry.lichess;
   if (entry.kind === 'invalid') {
     flag(r, 'invalid_format', entry.reason);
     continue;
   }
+  if (entry.kind === 'other_type') {
+    flag(r, 'other_type', `type "${entry.type}" is not monitored; only "youtube" entries are`);
+    continue;
+  }
+  if (entry.kind === 'handle') handleEntries++;
   const key = entry.kind === 'id' ? entry.channelId : entry.handle.toLowerCase();
   const first = firstByKey.get(key);
   if (first) {
@@ -208,10 +217,10 @@ for (const r of results) {
 const count = (s: Result['status']) => results.filter(r => r.status === s).length;
 const byProblem: Partial<Record<ProblemCode, number>> = {};
 for (const r of results) if (r.problem) byProblem[r.problem] = (byProblem[r.problem] ?? 0) + 1;
-const handleEntries = results.filter(r => r.status !== 'error' && parseEntry(r.input).kind === 'handle').length;
 
 const summary = {
   config: configPath,
+  channels_file: cfg.channelsFile,
   entries: results.length,
   valid: count('ok'),
   errors: count('error'),
@@ -233,7 +242,7 @@ const line = (s = '') => out.push(s);
 const row = (label: string, value: string | number) => line(`  ${label.padEnd(20)}${value}`);
 
 line(bold('YouTube channel validation'));
-line(dim(`config: ${configPath}`));
+line(dim(`channels: ${cfg.channelsFile}`));
 line();
 line(bold('Summary'));
 row('entries checked', results.length);

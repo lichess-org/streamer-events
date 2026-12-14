@@ -1,5 +1,6 @@
 node_modules
 config.json
+channels.json
 state.json
 state.json.tmp
 events.jsonl

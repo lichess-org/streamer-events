@@ -12,12 +12,27 @@ Watches YouTube channels (thousands of them) and logs when streams are scheduled
    Set `publicUrl` to the resulting URL. Any path works (e.g. `https://…/websub`), and the server only answers on that path.
 3. **Config.**
    ```bash
-   cp config.example.json config.json   # add channels, apiKey, publicUrl
+   cp config.example.json config.json       # add apiKey, publicUrl
+   cp channels.example.json channels.json   # add channels
    bun index.ts
    ```
-   `YOUTUBE_API_KEY`, `PUBLIC_URL`, `WEBSUB_SECRET` and `PORT` environment variables override the config file.
+   `YOUTUBE_API_KEY`, `PUBLIC_URL`, `WEBSUB_SECRET`, `PORT` and `CHANNELS_FILE` environment variables override the config file.
 
-Channels can be `@handle`, `UC…` channel ids, or channel URLs. Ids are cheapest: they're resolved 50 per API call, while each handle costs a call of its own. Both are resolved only once and then cached in `state.json`.
+### Channels
+
+The channels to watch go in `channels.json`, next to `config.json`. To use another file, set `channelsFile` in the config (relative to the config file) or the `CHANNELS_FILE` env var. The file is a JSON array, and each entry names the Lichess user the channel belongs to:
+
+```json
+[
+  { "lichess": "username", "channel": "UCBJycsmduvYEL83R_U4JriQ", "type": "youtube" }
+]
+```
+
+- `lichess` is the Lichess username. It's included in every event (`lichess`) and in log lines about that channel.
+- `channel` is a `UC…` channel id, an `@handle`, or a channel URL. Ids are cheapest: they're resolved 50 per API call, while each handle costs a call of its own. Both are resolved only once and then cached in `state.json`.
+- `type` is the platform. Only `youtube` entries are monitored; others are skipped. If it's left out, `youtube` is assumed.
+
+If the same channel is listed for two Lichess users, the first entry wins and a warning is logged.
 
 ### Checking the channel list
 
@@ -25,17 +40,18 @@ Channels can be `@handle`, `UC…` channel ids, or channel URLs. Ids are cheapes
 devenv shell -- validate              # or: bun validate.ts [config.json]
 ```
 
-This looks up every entry in `channels` and prints a report: a summary, counts by problem type, and every problem entry with its position in the list and the reason. It uses the API key but not `publicUrl`, so you can run it before setting up the tunnel.
+This looks up every entry in `channels.json` and prints a report: a summary, counts by problem type, and every problem entry with its position in the list and the reason. It uses the API key but not `publicUrl`, so you can run it before setting up the tunnel.
 
 | problem             | severity | meaning                                                            |
 | ------------------- | -------- | ------------------------------------------------------------------ |
-| `invalid_format`    | error    | not a `@handle`, `UC…` id or channel URL (the reason says why)     |
+| `invalid_format`    | error    | missing `lichess` or `channel`, or `channel` isn't a `@handle`, `UC…` id or channel URL (the reason says why) |
 | `not_found`         | error    | no channel has this handle or id                                   |
 | `lookup_failed`     | error    | the API request failed (e.g. a network error)                      |
 | `not_checked`       | error    | the daily API quota ran out first                                  |
 | `duplicate_entry`   | warning  | the same entry is listed twice                                     |
 | `duplicate_channel` | warning  | a different entry already points to the same channel              |
 | `no_videos`         | warning  | the channel exists but has no public videos                        |
+| `other_type`        | warning  | `type` isn't `youtube`, so the entry is skipped                    |
 
 - `--verbose` also lists every valid channel, with its name, id, handle and video count.
 - `--json` prints the report as JSON, for scripts. Combined with `--verbose`, it gives you every channel's id, so you can replace handles with ids.
@@ -61,7 +77,7 @@ So scheduled streams are detected within about `upcomingFastInterval` of going l
 | `stream_canceled`    | a scheduled stream is deleted, made private, or turned into a regular video |
 | `video_uploaded`     | a regular video is published                      |
 
-Each event is logged (see below) and appended to `events.jsonl` (`eventFile`). When `notify` is true, a `stream_live` event also shows a macOS notification. When `webhook` is set, every event is POSTed to that URL. A `stream_live` event includes `actualStart`, which is YouTube's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true` and trigger no notification.
+Every event has the streamer's Lichess username in `lichess`, plus the YouTube `channelId` and `channelName`. Each event is logged (see below) and appended to `events.jsonl` (`eventFile`). When `notify` is true, a `stream_live` event also shows a macOS notification. When `webhook` is set, every event is POSTed to that URL. A `stream_live` event includes `actualStart`, which is YouTube's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true` and trigger no notification.
 
 ## Quota
 
@@ -72,7 +88,7 @@ Each API call costs 1 unit, and the default quota is 10,000 a day (it resets at 
 Logs go to stdout, one JSON object per line, so Loki can ingest them as is (through Alloy, Promtail, the Docker driver, etc.):
 
 ```json
-{"ts":"2026-11-28T12:03:12.009Z","level":"info","msg":"stream went live","service":"youtube-events","component":"events","event_type":"stream_live","channel_id":"UC…","channel_name":"NASA","video_id":"YLrybIli73I","title":"…","url":"…","scheduled_start":"…","actual_start":"…","detection_delay_s":4}
+{"ts":"2026-11-28T12:03:12.009Z","level":"info","msg":"stream went live","service":"youtube-events","component":"events","event_type":"stream_live","lichess":"example-user","channel_id":"UC…","channel_name":"NASA","video_id":"YLrybIli73I","title":"…","url":"…","scheduled_start":"…","actual_start":"…","detection_delay_s":4}
 ```
 
 - `LOG_LEVEL` (or `logLevel` in the config) sets the minimum level: `debug`, `info` (the default), `warn` or `error`. `debug` adds a line for every API call, HTTP request, check, state save and schedule change.
@@ -108,7 +124,7 @@ Useful queries:
 
 ```logql
 # every go-live, with how late we saw it
-{service_name="youtube-events"} | json | event_type="stream_live" | line_format "{{.channel_name}}: {{.title}} ({{.detection_delay_s}}s)"
+{service_name="youtube-events"} | json | event_type="stream_live" | line_format "{{.lichess}} ({{.channel_name}}): {{.title}} ({{.detection_delay_s}}s)"
 
 # warnings and errors
 {service_name="youtube-events"} | json | level=~"warn|error"

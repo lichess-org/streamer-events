@@ -1,5 +1,4 @@
 {
-  "channels": ["@NASA", "@LofiGirl", "UCBJycsmduvYEL83R_U4JriQ"],
   "apiKey": "",
   "publicUrl": "https://your-host.example.com/websub",
   "port": 8080,

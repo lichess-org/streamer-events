@@ -5,11 +5,14 @@ import type { Server } from 'bun';
 import { ApiError, YouTubeApi, type ChannelInfo, type VideoInfo, type VideoState } from './api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
-import { mapConcurrent, parseEntry } from './channels.ts';
+import { describeEntry, mapConcurrent, parseConfigEntry, type ChannelConfig } from './channels.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 
 export interface Config {
-  channels: string[];
+  /** channels to watch, loaded from `channelsFile`: { lichess: username, channel: UC… id / @handle / URL, type: "youtube" } */
+  channels: ChannelConfig[];
+  /** JSON file with the channel list; relative paths are relative to the config file */
+  channelsFile: string;
   /** YouTube Data API v3 key */
   apiKey: string;
   /** public HTTPS URL that reaches this process's server; the hub POSTs notifications here */
@@ -46,6 +49,7 @@ export interface Config {
 }
 
 export const defaults: Omit<Config, 'channels' | 'apiKey' | 'publicUrl'> = {
+  channelsFile: 'channels.json',
   port: 8080,
   leaseSeconds: 432000,
   upcomingFastInterval: 10,
@@ -72,6 +76,8 @@ export interface MonitorEvent {
   type: EventType;
   /** when this monitor detected the change */
   at: string;
+  /** Lichess username the channel belongs to */
+  lichess?: string;
   channelId: string;
   channelName: string;
   videoId: string;
@@ -106,7 +112,7 @@ interface Sub {
 
 interface State {
   secret?: string;
-  /** config entry (handle, id or URL) -> resolved channel */
+  /** config entry's `channel` (handle, id or URL) -> resolved channel */
   resolved: Record<string, ChannelInfo>;
   /** channels whose existing videos have been swept once, so later sweeps report new uploads */
   swept: string[];
@@ -148,6 +154,8 @@ const zeroCounters = () => ({
 export class Monitor {
   private api: YouTubeApi;
   private channels = new Map<string, ChannelInfo>();
+  /** channel id -> Lichess username */
+  private lichess = new Map<string, string>();
   private state: State = { resolved: {}, swept: [], subs: {}, tracked: {}, seen: [] };
   private seen = new Set<string>();
   private secret = '';
@@ -171,6 +179,7 @@ export class Monitor {
   async start() {
     log.info('starting', {
       channels_configured: this.cfg.channels.length,
+      channels_file: this.cfg.channelsFile,
       public_url: this.cfg.publicUrl,
       port: this.cfg.port,
       lease_seconds: this.cfg.leaseSeconds,
@@ -212,69 +221,95 @@ export class Monitor {
     const started = Date.now();
     const unitsBefore = this.api.unitsToday;
     let cached = 0;
+    let looked = 0;
     let failed = 0;
-    const byId: [string, string][] = [];
-    const byHandle: [string, string][] = [];
-    for (const input of this.cfg.channels) {
-      const hit = this.state.resolved[input];
-      if (hit) {
-        this.channels.set(hit.channelId, hit);
-        cached++;
+    let otherTypes = 0;
+    const byId: { lichess: string; channel: string; id: string; i: number }[] = [];
+    const byHandle: { lichess: string; channel: string; handle: string; i: number }[] = [];
+    // filled in as lookups finish, then added in list order so the first entry for a channel wins
+    const found: { lichess: string; channel: string; ch: ChannelInfo }[] = [];
+    for (const [i, raw] of (this.cfg.channels as unknown[]).entries()) {
+      const e = parseConfigEntry(raw);
+      if (e.kind === 'invalid') {
+        failed++;
+        log.warn('invalid channel entry', { input: describeEntry(raw), lichess: e.lichess, reason: e.reason });
         continue;
       }
-      const entry = parseEntry(input);
-      if (entry.kind === 'id') byId.push([input, entry.channelId]);
-      else if (entry.kind === 'handle') byHandle.push([input, entry.handle]);
-      else {
-        failed++;
-        log.warn('invalid channel entry', { input, reason: entry.reason });
+      if (e.kind === 'other_type') {
+        otherTypes++;
+        log.debug('skipping non-youtube channel entry', { lichess: e.lichess, channel: e.channel, type: e.type });
+        continue;
       }
+      const hit = this.state.resolved[e.channel];
+      if (hit) {
+        found[i] = { lichess: e.lichess, channel: e.channel, ch: hit };
+        cached++;
+      } else if (e.kind === 'id') byId.push({ lichess: e.lichess, channel: e.channel, id: e.channelId, i });
+      else byHandle.push({ lichess: e.lichess, channel: e.channel, handle: e.handle, i });
     }
     if (byId.length) {
       try {
-        const found = await this.api.channelsById(byId.map(([, id]) => id));
-        for (const [input, id] of byId) {
-          const ch = found.find(c => c.channelId === id);
-          if (ch) this.addChannel(input, ch);
+        const chans = await this.api.channelsById([...new Set(byId.map(e => e.id))]);
+        for (const e of byId) {
+          const ch = chans.find(c => c.channelId === e.id);
+          if (ch) {
+            found[e.i] = { lichess: e.lichess, channel: e.channel, ch };
+            looked++;
+          }
           else {
             failed++;
-            log.warn('channel not found', { input });
+            log.warn('channel not found', { lichess: e.lichess, input: e.channel });
           }
         }
-      } catch (e) {
+      } catch (err) {
         failed += byId.length;
-        log.error('resolving channel ids failed', { count: byId.length, ...errFields(e) });
+        log.error('resolving channel ids failed', { count: byId.length, ...errFields(err) });
       }
     }
-    for (const [input, handle] of byHandle) {
+    for (const e of byHandle) {
       try {
-        const ch = await this.api.channelByHandle(handle);
-        if (ch) this.addChannel(input, ch);
-        else {
+        const ch = await this.api.channelByHandle(e.handle);
+        if (ch) {
+          found[e.i] = { lichess: e.lichess, channel: e.channel, ch };
+          looked++;
+        } else {
           failed++;
-          log.warn('channel not found', { input, handle });
+          log.warn('channel not found', { lichess: e.lichess, input: e.channel, handle: e.handle });
         }
-      } catch (e) {
+      } catch (err) {
         failed++;
-        log.error('resolving handle failed', { input, handle, ...errFields(e) });
+        log.error('resolving handle failed', { lichess: e.lichess, input: e.channel, handle: e.handle, ...errFields(err) });
       }
     }
+    for (const f of found) if (f) this.addChannel(f.lichess, f.channel, f.ch);
     log.info('channels resolved', {
       channels: this.channels.size,
-      from_cache: cached,
-      newly_resolved: this.channels.size - cached,
+      entries_from_cache: cached,
+      entries_looked_up: looked,
       failed,
+      other_types_skipped: otherTypes || undefined,
       api_units: this.api.unitsToday - unitsBefore,
       duration_ms: Date.now() - started,
     });
     await this.saveState();
   }
 
-  private addChannel(input: string, found: ChannelInfo) {
+  private addChannel(lichess: string, input: string, found: ChannelInfo) {
     const ch = { channelId: found.channelId, name: found.name }; // keep the cached state small
     this.state.resolved[input] = ch;
+    const owner = this.lichess.get(ch.channelId);
+    if (owner && owner.toLowerCase() !== lichess.toLowerCase()) {
+      log.warn('channel listed for more than one lichess user; keeping the first', {
+        channel_id: ch.channelId,
+        channel_name: ch.name,
+        lichess: owner,
+        also_listed_for: lichess,
+      });
+      return;
+    }
     this.channels.set(ch.channelId, ch);
-    log.debug('channel resolved', { input, channel_id: ch.channelId, channel_name: ch.name });
+    this.lichess.set(ch.channelId, lichess);
+    log.debug('channel resolved', { lichess, input, channel_id: ch.channelId, channel_name: ch.name });
   }
 
   // ---------- subscriptions ----------
@@ -693,6 +728,7 @@ export class Monitor {
     const ev: MonitorEvent = {
       type,
       at: new Date().toISOString(),
+      lichess: this.lichess.get(info.channelId),
       channelId: info.channelId,
       channelName: info.channelName || this.name(info.channelId),
       videoId: info.videoId,
@@ -708,6 +744,7 @@ export class Monitor {
 
     eventLog.info(eventMessages[type], {
       event_type: type,
+      lichess: ev.lichess,
       channel_id: ev.channelId,
       channel_name: ev.channelName,
       video_id: ev.videoId,
@@ -729,7 +766,7 @@ export class Monitor {
         eventLog.error('writing event file failed', { file: this.cfg.eventFile, ...errFields(e) });
       }
     }
-    if (this.cfg.notify && type === 'stream_live' && !ev.initial) notifyMac(`${ev.channelName} is live`, ev.title);
+    if (this.cfg.notify && type === 'stream_live' && !ev.initial) notifyMac(ev.lichess ? `${ev.lichess} is live (${ev.channelName})` : `${ev.channelName} is live`, ev.title);
     if (this.cfg.webhook) this.postWebhook(ev);
   }
 
@@ -792,7 +829,7 @@ export class Monitor {
   }
 
   private chFields(channelId: string): Fields {
-    return { channel_id: channelId, channel_name: this.channels.get(channelId)?.name };
+    return { lichess: this.lichess.get(channelId), channel_id: channelId, channel_name: this.channels.get(channelId)?.name };
   }
 
   private async loadState() {

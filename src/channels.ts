@@ -1,4 +1,49 @@
-// Parsing of channel entries from the config: channel ids, @handles and channel URLs.
+// Parsing of channel entries from the config: { lichess, channel, type } objects whose `channel`
+// is a channel id, @handle or channel URL.
+
+/** one entry of the config's `channels` list */
+export interface ChannelConfig {
+  /** Lichess username of the streamer */
+  lichess: string;
+  /** YouTube channel id (UC…), @handle or channel URL */
+  channel: string;
+  /** platform; only "youtube" is monitored, others are skipped */
+  type?: string;
+}
+
+export type ConfigEntry =
+  | { kind: 'id'; lichess: string; channel: string; channelId: string }
+  | { kind: 'handle'; lichess: string; channel: string; handle: string }
+  | { kind: 'other_type'; lichess: string; channel: string; type: string }
+  | { kind: 'invalid'; lichess?: string; channel?: string; reason: string };
+
+/** Parses one raw item of the config's `channels` list. */
+export function parseConfigEntry(raw: unknown): ConfigEntry {
+  if (typeof raw === 'string')
+    return { kind: 'invalid', channel: raw, reason: 'entries must be objects like { "lichess": "username", "channel": "UC…", "type": "youtube" }' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    return { kind: 'invalid', reason: 'entry is not an object' };
+  const o = raw as Record<string, unknown>;
+  const lichess = typeof o.lichess === 'string' ? o.lichess.trim() : undefined;
+  const channel = typeof o.channel === 'string' ? o.channel.trim() : undefined;
+  const type = o.type === undefined ? 'youtube' : o.type;
+  if (!lichess) return { kind: 'invalid', channel, reason: 'missing "lichess" username' };
+  if (!channel) return { kind: 'invalid', lichess, reason: 'missing "channel"' };
+  if (typeof type !== 'string') return { kind: 'invalid', lichess, channel, reason: '"type" must be a string' };
+  if (type.toLowerCase() !== 'youtube') return { kind: 'other_type', lichess, channel, type };
+  const entry = parseEntry(channel);
+  if (entry.kind === 'invalid') return { ...entry, lichess, channel };
+  return { ...entry, lichess, channel };
+}
+
+/** short description of an entry for logs and reports */
+export function describeEntry(raw: unknown): string {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const o = raw as Record<string, unknown>;
+    if (typeof o.lichess === 'string' || typeof o.channel === 'string') return `${o.lichess ?? '?'} (${o.channel ?? '?'})`;
+  }
+  return typeof raw === 'string' ? raw : JSON.stringify(raw);
+}
 
 export type ChannelEntry =
   | { kind: 'id'; channelId: string }
