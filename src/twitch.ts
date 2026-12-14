@@ -490,7 +490,7 @@ export class TwitchMonitor {
   private updateNames(userId: string, login?: string, name?: string) {
     const ch = this.channels.get(userId);
     if (!ch || !login || (ch.login === login && ch.name === (name || login))) return;
-    log.info('twitch channel renamed', { ...this.chFields(userId), new_login: login });
+    log.info('twitch channel renamed', { ...this.chFields(userId), new_login: login, new_name: name || login });
     ch.login = login;
     ch.name = name || login;
     this.state.users[userId] = { login: ch.login, name: ch.name };
