@@ -67,9 +67,8 @@ const messages: Record<EventType, string> = {
 export class EventSink {
   constructor(private cfg: SinkConfig) {}
 
+  /** Undefined fields are left out of every output (JSON.stringify and the logger drop them). */
   async emit(ev: MonitorEvent, logExtra: Fields = {}) {
-    for (const k of Object.keys(ev) as (keyof MonitorEvent)[]) if (ev[k] === undefined) delete ev[k];
-
     log.info(messages[ev.type], {
       event_type: ev.type,
       platform: ev.platform,

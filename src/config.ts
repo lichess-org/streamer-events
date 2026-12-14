@@ -10,9 +10,7 @@ import { defaults, type Config } from './monitor.ts';
  * the config file) holding an array of { lichess, channel, type } entries.
  */
 export async function loadConfig(path: string): Promise<Config> {
-  const fileCfg: Partial<Config> & { channels?: unknown } = JSON.parse(await readFile(path, 'utf8'));
-  if (fileCfg.channels !== undefined)
-    throw new Error(`${path} has a "channels" list; channels now go in their own file (channels.json by default). Move the list there and remove it from ${path}`);
+  const fileCfg: Partial<Config> = JSON.parse(await readFile(path, 'utf8'));
   const env = process.env;
   const channelsFile = env.CHANNELS_FILE ?? resolve(dirname(path), fileCfg.channelsFile ?? defaults.channelsFile);
   return {
