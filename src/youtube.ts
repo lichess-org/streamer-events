@@ -465,9 +465,10 @@ export class YouTubeMonitor {
           missing++;
           await this.vanished(id);
         } else {
+          // not marked seen: a video can be pushed before the API shows it, or be private now and
+          // public later, and a later push for it must still be looked up
           missing++;
-          checkLog.debug('video not found (private or deleted)', { video_id: id });
-          this.markSeen(id);
+          checkLog.debug('video not found (private, deleted or not public yet)', { video_id: id });
         }
       }
       checkLog.debug('batch checked', {
