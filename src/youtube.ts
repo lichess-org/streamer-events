@@ -295,7 +295,8 @@ export class YouTubeMonitor {
           const s = this.state.subs[id];
           if (s?.requestedAt && now - s.requestedAt < VERIFY_TIMEOUT) continue; // awaiting verification
           if (s?.requestedAt) {
-            subLog.warn('hub never verified subscription; retrying', {
+            // per channel at debug: when the hub stalls this is every channel; the summary below warns
+            subLog.debug('hub never verified subscription; retrying', {
               ...this.chFields(id),
               requested_at: new Date(s.requestedAt).toISOString(),
             });
@@ -309,7 +310,7 @@ export class YouTubeMonitor {
         }
         if (due.length) {
           const reasons = countBy(due.map(d => d.reason));
-          subLog.info('sending subscription requests', { count: due.length, reasons });
+          (reasons.verify_timeout ? subLog.warn : subLog.info)('sending subscription requests', { count: due.length, reasons });
           const started = Date.now();
           let ok = 0;
           for (const { id, reason } of due) {
