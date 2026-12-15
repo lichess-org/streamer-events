@@ -176,21 +176,38 @@ function toChannelInfo(item: any): ChannelInfo {
 
 function toVideoInfo(item: any): VideoInfo {
   const s = item.snippet ?? {};
-  const l = item.liveStreamingDetails;
-  let state: VideoState;
-  if (l?.actualEndTime) state = 'ended';
-  else if (l?.actualStartTime || s.liveBroadcastContent === 'live') state = 'live';
-  else if (s.liveBroadcastContent === 'upcoming') state = 'upcoming';
-  else state = 'video'; // includes a scheduled stream that was turned into a regular video
   return {
     videoId: item.id,
     channelId: s.channelId,
     channelName: s.channelTitle,
     title: s.title,
-    state,
-    scheduledStart: l?.scheduledStartTime,
-    actualStart: l?.actualStartTime,
-    actualEnd: l?.actualEndTime,
+    ...classify(s.liveBroadcastContent, item.liveStreamingDetails),
     url: `https://www.youtube.com/watch?v=${item.id}`,
   };
+}
+
+/** A broadcast that started this long ago but still isn't marked live never got its end recorded. */
+const STALE_START = 24 * 3600_000;
+
+/**
+ * liveBroadcastContent is the authority on whether a video is live now; the timestamps alone aren't.
+ * A broadcast that ended abnormally can keep actualStartTime with no actualEndTime forever, marked
+ * "none" or even still "upcoming" (seen: one started in 2015 and still "upcoming").
+ */
+export function classify(
+  content: string | undefined,
+  l: { scheduledStartTime?: string; actualStartTime?: string; actualEndTime?: string } | undefined,
+  now = Date.now(),
+): Pick<VideoInfo, 'state' | 'scheduledStart' | 'actualStart' | 'actualEnd'> {
+  const times = { scheduledStart: l?.scheduledStartTime, actualStart: l?.actualStartTime, actualEnd: l?.actualEndTime };
+  const started = l?.actualStartTime ? Date.parse(l.actualStartTime) : undefined;
+  let state: VideoState;
+  if (l?.actualEndTime) state = 'ended';
+  else if (content === 'live') state = 'live';
+  else if (started !== undefined) {
+    // "upcoming" can trail actualStartTime briefly when a stream starts; a long-ago start never ended properly
+    state = content === 'upcoming' && now - started < STALE_START ? 'live' : 'ended';
+  } else if (content === 'upcoming') state = 'upcoming';
+  else state = 'video'; // includes a scheduled stream that was turned into a regular video
+  return { state, ...times };
 }
