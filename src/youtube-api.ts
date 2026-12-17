@@ -6,7 +6,7 @@ import { ms, UA } from './util.ts';
 const log = rootLog.child({ component: 'youtube_api' });
 
 const BASE = 'https://www.googleapis.com/youtube/v3';
-const BATCH = 50;
+export const BATCH = 50;
 
 export type VideoState = 'live' | 'upcoming' | 'ended' | 'video';
 

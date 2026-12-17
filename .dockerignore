@@ -7,3 +7,4 @@
 !check-keys.ts
 !src/
 !bin/
+src/**/*.test.ts

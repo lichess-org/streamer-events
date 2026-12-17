@@ -1,4 +1,4 @@
-import { ApiError, YouTubeApi, msUntilQuotaReset, type ChannelInfo, type QuotaUsage, type VideoInfo, type VideoState } from './youtube-api.ts';
+import { ApiError, BATCH, YouTubeApi, msUntilQuotaReset, type ChannelInfo, type QuotaUsage, type VideoInfo, type VideoState } from './youtube-api.ts';
 import { channelFromTopic, parsePush, requestSubscription, verifySignature } from './websub.ts';
 import { feedVideoIds } from './feed.ts';
 import type { YouTubeEntry } from './channels.ts';
@@ -41,13 +41,28 @@ interface State {
   seen: string[];
   /** API units used today, so a restart doesn't reset the count */
   quota?: QuotaUsage;
+  /** pushed videos that looked like regular uploads, to look up again in case they become streams */
+  relook: Record<string, Relook>;
+}
+
+/**
+ * A pushed video whose first lookup found a regular video. A broadcast scheduled from YouTube Studio
+ * is pushed as soon as it's created, and for a short while the API can show it as a plain video,
+ * without its live-stream details. It's in `seen` by then, so later pushes for it are ignored, and
+ * without a second look its go-live would be missed.
+ */
+interface Relook {
+  /** when the first lookup found a regular video (ms) */
+  firstAt: number;
+  /** relooks done so far; the next is due at firstAt + RELOOK_AFTER[n] */
+  n: number;
 }
 
 /** why a video is being looked up, for the event's log line */
 interface Lookup {
   /** found by the first sweep of its channel: report as already existing, not as new */
   initial: boolean;
-  via: 'push' | 'sweep' | 'recheck';
+  via: 'push' | 'sweep' | 'recheck' | 'relook';
   /** when it was queued (a recheck: when it fell due) */
   queuedAt: number;
 }
@@ -60,6 +75,14 @@ const VERIFY_TIMEOUT = 30 * 60_000;
 const SUBSCRIBE_GAP = 200; // ms between hub requests
 const QUOTA_WARN = 8000;
 const MAX_PER_FLUSH = 500; // 10 API calls
+/** after the first lookup, when to look again at a pushed video that looked like a regular upload */
+export const RELOOK_AFTER = [5 * 60_000, 30 * 60_000];
+/**
+ * Relooks fill the spare places in calls made anyway (each call takes 50 ids for 1 unit). They get a
+ * call of their own only once 50 are due or the oldest has waited this long, so they cost a few
+ * hundred units a day at most, whatever the number of uploads.
+ */
+export const RELOOK_MAX_WAIT = 5 * 60_000;
 
 const log = rootLog.child({ component: 'youtube' });
 const subLog = rootLog.child({ component: 'websub' });
@@ -78,6 +101,8 @@ const zeroCounters = () => ({
   video_lookups: 0,
   api_errors: 0,
   stale_upcoming_skipped: 0,
+  relooks: 0,
+  relook_streams_found: 0,
   events: 0,
 });
 
@@ -112,7 +137,7 @@ export class YouTubeMonitor {
     private sink: EventSink,
   ) {
     this.api = new YouTubeApi(cfg.apiKey);
-    this.store = new StateFile<State>(cfg.stateFile, { resolved: {}, swept: [], subs: {}, tracked: {}, seen: [] });
+    this.store = new StateFile<State>(cfg.stateFile, { resolved: {}, swept: [], subs: {}, tracked: {}, seen: [], relook: {} });
     this.callbackPath = new URL(cfg.publicUrl).pathname;
   }
 
@@ -494,6 +519,7 @@ export class YouTubeMonitor {
       if (batch.size >= MAX_PER_FLUSH) break;
       if (!batch.has(id)) batch.set(id, lookup);
     }
+    this.addRelooks(batch, now);
     if (!batch.size) return;
 
     this.flushing = true;
@@ -511,15 +537,19 @@ export class YouTubeMonitor {
       let missing = 0;
       for (const [id, lookup] of batch) {
         const info = found.get(id);
-        if (info) await this.observe(info, lookup);
-        else if (this.state.tracked[id]) {
-          missing++;
-          await this.vanished(id, lookup);
-        } else {
-          // not marked seen: a video can be pushed before the API shows it, or be private now and
-          // public later, and a later push for it must still be looked up
-          missing++;
-          checkLog.debug('video not found (private, deleted or not public yet)', { video_id: id, detected_via: lookup.via });
+        try {
+          if (info) await this.observe(info, lookup);
+          else if (this.state.tracked[id]) {
+            missing++;
+            await this.vanished(id, lookup);
+          } else {
+            // not marked seen: a video can be pushed before the API shows it, or be private now and
+            // public later, and a later push for it must still be looked up
+            missing++;
+            checkLog.debug('video not found (private, deleted or not public yet)', { video_id: id, detected_via: lookup.via });
+          }
+        } finally {
+          if (lookup.via === 'relook') this.relooked(id);
         }
       }
       checkLog.debug('batch checked', {
@@ -567,6 +597,35 @@ export class YouTubeMonitor {
     } finally {
       this.flushing = false;
     }
+  }
+
+  /**
+   * Adds the relooks that are due: into the spare places of the calls the batch makes anyway, or,
+   * with nothing else to look up, in a call of their own once 50 are due or the oldest has waited
+   * RELOOK_MAX_WAIT.
+   */
+  private addRelooks(batch: Map<string, Lookup>, now: number) {
+    const due: [string, number][] = [];
+    for (const [id, r] of Object.entries(this.state.relook)) {
+      const at = r.firstAt + (RELOOK_AFTER[r.n] ?? 0);
+      if (at <= now && !batch.has(id)) due.push([id, at]);
+    }
+    if (!due.length) return;
+    due.sort((a, b) => a[1] - b[1]);
+    let room: number;
+    if (batch.size) room = Math.ceil(batch.size / BATCH) * BATCH - batch.size;
+    else if (due.length >= BATCH || now - due[0]![1] >= RELOOK_MAX_WAIT) room = MAX_PER_FLUSH;
+    else return;
+    for (const [id, at] of due.slice(0, room)) batch.set(id, { initial: false, via: 'relook', queuedAt: at });
+  }
+
+  /** After a relook: schedule the next one, or stop once the video is tracked or none are left. */
+  private relooked(id: string) {
+    const r = this.state.relook[id];
+    if (!r) return;
+    this.counters.relooks++;
+    if (this.state.tracked[id] || ++r.n >= RELOOK_AFTER.length) delete this.state.relook[id];
+    this.store.dirty = true;
   }
 
   private checkQuota() {
@@ -645,14 +704,22 @@ export class YouTubeMonitor {
         checkLog.debug('ignored stale upcoming stream', { ...this.chFields(info.channelId), video_id: info.videoId, scheduled_start: info.scheduledStart, initial });
         this.markSeen(info.videoId);
       } else if (info.state === 'upcoming') {
+        this.foundOnRelook(info, lookup);
         this.track(info, true);
         await this.emit('stream_scheduled', info, initial ? { initial } : {}, lx);
       } else if (info.state === 'live') {
+        this.foundOnRelook(info, lookup);
         this.track(info, false);
         await this.emitLive(info, true, initial, lx);
       } else {
+        // a relook finding the same plain video again isn't a new upload
+        const known = this.seen.has(info.videoId);
         this.markSeen(info.videoId);
-        if (info.state === 'video' && !initial && this.cfg.logUploads) await this.emit('video_uploaded', info, {}, lx);
+        if (info.state === 'video' && lookup.via === 'push' && !this.state.relook[info.videoId]) {
+          this.state.relook[info.videoId] = { firstAt: Date.now(), n: 0 };
+          this.store.dirty = true;
+        }
+        if (info.state === 'video' && !initial && !known && this.cfg.logUploads) await this.emit('video_uploaded', info, {}, lx);
       }
       return;
     }
@@ -687,6 +754,19 @@ export class YouTubeMonitor {
       await this.finish(info, 'stream_canceled', 'converted_to_video', lx);
     }
     this.schedule(info.videoId);
+  }
+
+  private foundOnRelook(info: VideoInfo, lookup: Lookup) {
+    const r = this.state.relook[info.videoId];
+    if (lookup.via !== 'relook' || !r) return;
+    this.counters.relook_streams_found++;
+    checkLog.info('stream found on a second look', {
+      ...this.chFields(info.channelId),
+      video_id: info.videoId,
+      state: info.state,
+      relook: r.n + 1,
+      first_lookup_ago_ms: Date.now() - r.firstAt,
+    });
   }
 
   /**
@@ -807,6 +887,7 @@ export class YouTubeMonitor {
       tracked_upcoming: tracked.filter(t => t.state === 'upcoming').length,
       tracked_live: tracked.filter(t => t.state === 'live').length,
       lookup_backlog: this.pending.size,
+      relooks_waiting: Object.keys(this.state.relook).length,
       seen_videos: this.seen.size,
       api_units_today: this.api.unitsToday,
       api_calls_total: this.api.calls,
