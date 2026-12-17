@@ -5,7 +5,7 @@ import type { YouTubeEntry } from './channels.ts';
 import { StateFile } from './state.ts';
 import { countBy, mapConcurrent, signingSecret } from './util.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
-import type { EventSink, EventType, MonitorEvent } from './events.ts';
+import type { EventExtras, EventSink, EventType } from './events.ts';
 import type { Config } from './config.ts';
 import type { Gauge } from './metrics.ts';
 
@@ -742,10 +742,11 @@ export class YouTubeMonitor {
   private async emitLive(info: VideoInfo, unscheduled: boolean, initial: boolean, logExtra: Fields) {
     if (initial) return this.emit('stream_live', info, { initial }, logExtra);
     const delay = info.actualStart ? Math.round((Date.now() - Date.parse(info.actualStart)) / 1000) : undefined;
-    await this.emit('stream_live', info, { unscheduled, detectionDelay: delay }, logExtra);
+    await this.emit('stream_live', info, { detectionDelay: delay }, logExtra, unscheduled);
   }
 
-  private async emit(type: EventType, info: VideoInfo, extra: Partial<MonitorEvent> = {}, logExtra: Fields = {}) {
+  /** `unscheduled` is only given for stream_live */
+  private async emit(type: EventType, info: VideoInfo, extra: EventExtras = {}, logExtra: Fields = {}, unscheduled?: boolean) {
     this.counters.events++;
     await this.sink.emit(
       {
@@ -755,13 +756,12 @@ export class YouTubeMonitor {
         lichess: this.lichess.get(info.channelId),
         channelId: info.channelId,
         channelName: info.channelName || this.name(info.channelId),
-        videoId: info.videoId,
         title: info.title,
         url: info.url,
-        scheduledStart: info.scheduledStart,
         actualStart: info.actualStart,
         actualEnd: info.actualEnd,
         ...extra,
+        youtube: { videoId: info.videoId, scheduledStart: info.scheduledStart, unscheduled },
       },
       logExtra,
     );

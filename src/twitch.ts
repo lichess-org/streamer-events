@@ -11,7 +11,7 @@ import { countBy, signingSecret } from './util.ts';
 import { TwitchApi, TwitchApiError, type Subscription } from './twitch-api.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { Config } from './config.ts';
-import type { EventSink } from './events.ts';
+import type { EventExtras, EventSink } from './events.ts';
 import type { Gauge } from './metrics.ts';
 
 const TYPES = ['stream.online', 'stream.offline'];
@@ -463,7 +463,7 @@ export class TwitchMonitor {
     await this.emit('stream_live', userId, live, { detectionDelay: Number.isFinite(delay) ? delay : undefined }, { detected_via: via });
   }
 
-  private async emit(type: 'stream_live' | 'stream_ended', userId: string, live: LiveStream, extra: object, logExtra: Fields) {
+  private async emit(type: 'stream_live' | 'stream_ended', userId: string, live: LiveStream, extra: EventExtras, logExtra: Fields) {
     const ch = this.channels.get(userId)!;
     this.counters.events++;
     await this.sink.emit(
@@ -474,13 +474,11 @@ export class TwitchMonitor {
         lichess: ch.lichess,
         channelId: userId,
         channelName: ch.name,
-        login: ch.login,
-        streamId: live.streamId,
         title: live.title,
-        category: live.category || undefined,
         url: `https://www.twitch.tv/${ch.login}`,
         actualStart: live.startedAt,
         ...extra,
+        twitch: { login: ch.login, streamId: live.streamId, category: live.category || undefined },
       },
       logExtra,
     );

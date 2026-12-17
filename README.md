@@ -17,6 +17,8 @@ Watches YouTube and Twitch channels (thousands of them) and logs when streams go
    cp channels.example.json channels.json   # add channels
    bun index.ts
    ```
+   `bun run typecheck` checks the types (CI runs it before building the image).
+
    `.env.example` lists every variable with its default. Only `PUBLIC_URL` is always required, plus `YOUTUBE_API_KEY` for YouTube channels and `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` for Twitch ones. Numbers are whole numbers (durations in seconds); booleans are `true`/`false`. An invalid value stops the monitor at startup.
 
 ### Channels
@@ -124,7 +126,19 @@ So Twitch streams are usually detected within seconds of going live, and at the 
 | `stream_canceled`    | a scheduled stream is deleted, made private, or turned into a regular video (YouTube) |
 | `video_uploaded`     | a regular video is published (YouTube)            |
 
-Every event has `platform` (`youtube` or `twitch`), the streamer's Lichess username in `lichess`, and `channelId` and `channelName` (for Twitch, the user id and display name). YouTube events have `videoId`. Twitch events have `streamId`, `login` and `category` (e.g. `Chess`). Each event is logged (see below) and appended to `events.jsonl` (`EVENT_FILE`). When `WEBHOOK` is set, every event is POSTed to that URL. When `NATS_URL` is set, every event is also published to NATS, with the same JSON body, on `streamer-events.<platform>.<type>` (prefix from `NATS_SUBJECT`): subscribe to `streamer-events.*.stream_live` for go-lives only. It's core NATS, so only subscribers connected at the time get it. The monitor doesn't wait for NATS at startup: events from before the first connection, or during a reconnect, are buffered and sent once it's up. A `stream_live` event includes `actualStart`, which is the platform's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true`.
+Every event has `type`, `platform` (`youtube` or `twitch`), `at` (when this monitor saw it), the streamer's Lichess username in `lichess`, `channelId` and `channelName` (for Twitch, the user id and display name), `title` and `url`. Fields that only one platform has are nested under an object named after it: YouTube events have `youtube.videoId`, plus `youtube.scheduledStart` for scheduled streams and `youtube.unscheduled` on `stream_live`. Twitch events have `twitch.login`, `twitch.streamId` and `twitch.category` (e.g. `Chess`; absent when the channel has none). Fields without a value are left out. The shape is the `MonitorEvent` type in `src/events.ts`. A YouTube go-live:
+
+```json
+{"type":"stream_live","platform":"youtube","at":"2026-12-17T18:00:42.123Z","lichess":"example-user","channelId":"UC…","channelName":"Example","title":"…","url":"https://www.youtube.com/watch?v=…","actualStart":"2026-12-17T18:00:05Z","detectionDelay":37,"youtube":{"videoId":"…","scheduledStart":"2026-12-17T18:00:00Z","unscheduled":false}}
+```
+
+and a Twitch one:
+
+```json
+{"type":"stream_live","platform":"twitch","at":"2026-12-17T18:00:03.456Z","lichess":"example-user","channelId":"123456789","channelName":"Example","title":"…","url":"https://www.twitch.tv/example","actualStart":"2026-12-17T18:00:01Z","detectionDelay":2,"twitch":{"login":"example","streamId":"40123456789","category":"Chess"}}
+```
+
+Each event is logged (see below) and appended to `events.jsonl` (`EVENT_FILE`). When `WEBHOOK` is set, every event is POSTed to that URL. When `NATS_URL` is set, every event is also published to NATS, with the same JSON body, on `streamer-events.<platform>.<type>` (prefix from `NATS_SUBJECT`): subscribe to `streamer-events.*.stream_live` for go-lives only. It's core NATS, so only subscribers connected at the time get it. The monitor doesn't wait for NATS at startup: events from before the first connection, or during a reconnect, are buffered and sent once it's up. A `stream_live` event includes `actualStart`, which is the platform's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true`.
 
 ## YouTube quota
 

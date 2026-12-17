@@ -5,10 +5,12 @@
   "scripts": {
     "start": "bun index.ts",
     "validate": "bun validate.ts",
-    "check-keys": "bun check-keys.ts"
+    "check-keys": "bun check-keys.ts",
+    "typecheck": "tsc"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "typescript": "^7.0.2"
   },
   "dependencies": {
     "@nats-io/transport-node": "^3.5.0"

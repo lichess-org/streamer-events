@@ -16,9 +16,9 @@ export type EventType =
   | 'stream_canceled'
   | 'video_uploaded';
 
-export interface MonitorEvent {
+/** Fields every event has, whatever the platform. */
+interface BaseEvent {
   type: EventType;
-  platform: Platform;
   /** when this monitor detected the change */
   at: string;
   /** Lichess username the channel belongs to */
@@ -27,26 +27,45 @@ export interface MonitorEvent {
   channelId: string;
   /** YouTube channel title, or Twitch display name */
   channelName: string;
-  /** Twitch login (YouTube: absent) */
-  login?: string;
-  /** YouTube video id */
-  videoId?: string;
-  /** Twitch stream id */
-  streamId?: string;
   title: string;
-  /** Twitch category, e.g. "Chess" */
-  category?: string;
   url: string;
-  scheduledStart?: string;
   actualStart?: string;
   actualEnd?: string;
-  /** stream was not scheduled in advance (YouTube stream_live only) */
-  unscheduled?: boolean;
   /** seconds between the platform's reported start and our detection (stream_live only) */
   detectionDelay?: number;
   /** already live/scheduled the first time this channel was seen */
   initial?: boolean;
 }
+
+export interface YoutubeFields {
+  videoId: string;
+  scheduledStart?: string;
+  /** stream was not scheduled in advance (stream_live only) */
+  unscheduled?: boolean;
+}
+
+export interface TwitchFields {
+  login: string;
+  streamId: string;
+  /** e.g. "Chess"; absent when the channel has none */
+  category?: string;
+}
+
+export interface YoutubeEvent extends BaseEvent {
+  platform: 'youtube';
+  youtube: YoutubeFields;
+}
+
+export interface TwitchEvent extends BaseEvent {
+  platform: 'twitch';
+  twitch: TwitchFields;
+}
+
+/** The body of every output: event file line, webhook POST and NATS message. */
+export type MonitorEvent = YoutubeEvent | TwitchEvent;
+
+/** Optional top-level fields a monitor adds to some events. */
+export type EventExtras = Pick<BaseEvent, 'actualEnd' | 'detectionDelay' | 'initial'>;
 
 export interface SinkConfig {
   /** events as JSON lines (camelCase, same shape as the webhook body); "" disables */
@@ -119,22 +138,24 @@ export class EventSink {
   /** Undefined fields are left out of every output (JSON.stringify and the logger drop them). */
   async emit(ev: MonitorEvent, logExtra: Fields = {}) {
     this.counters.events++;
+    const yt = ev.platform === 'youtube' ? ev.youtube : undefined;
+    const tw = ev.platform === 'twitch' ? ev.twitch : undefined;
     log.info(messages[ev.type], {
       event_type: ev.type,
       platform: ev.platform,
       lichess: ev.lichess,
       channel_id: ev.channelId,
       channel_name: ev.channelName,
-      login: ev.login,
-      video_id: ev.videoId,
-      stream_id: ev.streamId,
+      login: tw?.login,
+      video_id: yt?.videoId,
+      stream_id: tw?.streamId,
       title: ev.title,
-      category: ev.category,
+      category: tw?.category,
       url: ev.url,
-      scheduled_start: ev.scheduledStart,
+      scheduled_start: yt?.scheduledStart,
       actual_start: ev.actualStart,
       actual_end: ev.actualEnd,
-      unscheduled: ev.unscheduled,
+      unscheduled: yt?.unscheduled,
       detection_delay_s: ev.detectionDelay,
       initial: ev.initial,
       ...logExtra,
@@ -154,7 +175,12 @@ export class EventSink {
 
   private async postWebhook(ev: MonitorEvent) {
     const started = Date.now();
-    const f = { event_type: ev.type, platform: ev.platform, video_id: ev.videoId, stream_id: ev.streamId };
+    const f = {
+      event_type: ev.type,
+      platform: ev.platform,
+      video_id: ev.platform === 'youtube' ? ev.youtube.videoId : undefined,
+      stream_id: ev.platform === 'twitch' ? ev.twitch.streamId : undefined,
+    };
     try {
       const res = await fetch(this.cfg.webhook!, {
         method: 'POST',
