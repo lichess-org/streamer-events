@@ -12,6 +12,10 @@ export interface Config {
   publicUrl: string;
   /** local port the callback server listens on */
   port: number;
+  /** local port for /metrics (Prometheus text), kept off the callback port, which is public; 0 disables */
+  metricsPort: number;
+  /** /metrics answers only with ?key=<this>; without it, /metrics is off */
+  metricsKey?: string;
   /** HMAC secret for push signatures; generated and saved in the state file if unset */
   secret?: string;
   /** subscription lease requested from the hub */
@@ -66,6 +70,8 @@ export const envVars = {
   WEBSUB_SECRET: '',
   TWITCH_SECRET: '',
   PORT: '8080',
+  METRICS_PORT: '9102',
+  METRICS_KEY: '',
   LEASE_SECONDS: '432000',
   UPCOMING_FAST_INTERVAL: '10',
   UPCOMING_FAST_WINDOW: '600',
@@ -118,6 +124,8 @@ export async function loadConfig(env: Env = process.env): Promise<Config> {
     secret: opt('WEBSUB_SECRET'),
     twitchSecret: opt('TWITCH_SECRET'),
     port: int('PORT'),
+    metricsPort: int('METRICS_PORT'),
+    metricsKey: opt('METRICS_KEY'),
     leaseSeconds: int('LEASE_SECONDS'),
     upcomingFastInterval: int('UPCOMING_FAST_INTERVAL'),
     upcomingFastWindow: int('UPCOMING_FAST_WINDOW'),

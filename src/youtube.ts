@@ -7,6 +7,7 @@ import { countBy, mapConcurrent, signingSecret } from './util.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { EventSink, EventType, MonitorEvent } from './events.ts';
 import type { Config } from './config.ts';
+import type { Gauge } from './metrics.ts';
 
 interface Tracked {
   channelId: string;
@@ -768,17 +769,27 @@ export class YouTubeMonitor {
 
   // ---------- stats ----------
 
-  /** Summary for /healthz. */
-  health(): Fields {
+
+  /** Gauges for /metrics. */
+  metrics(): Gauge[] {
     const now = Date.now();
-    return {
-      channels: this.channels.size,
-      subscriptions_active: [...this.channels.keys()].filter(id => (this.state.subs[id]?.leaseExpiresAt ?? 0) > now).length,
-      tracked: Object.keys(this.state.tracked).length,
-      lookup_backlog: this.pending.size,
-      api_paused_until: now < this.apiPausedUntil ? new Date(this.apiPausedUntil).toISOString() : undefined,
-      lookup_failures: this.lookupFailures || undefined,
-    };
+    const yt = { platform: 'youtube' };
+    const tracked = Object.values(this.state.tracked);
+    return [
+      { name: 'channels', help: 'Channels watched.', samples: [[yt, this.channels.size]] },
+      {
+        name: 'subscriptions',
+        help: 'Push subscriptions in effect (YouTube: verified leases not yet expired).',
+        samples: [[yt, [...this.channels.keys()].filter(id => (this.state.subs[id]?.leaseExpiresAt ?? 0) > now).length]],
+      },
+      { name: 'subscriptions_expected', help: 'Push subscriptions there should be.', samples: [[yt, this.channels.size]] },
+      { name: 'live_streams', help: 'Streams live now.', samples: [[yt, tracked.filter(t => t.state === 'live').length]] },
+      { name: 'upcoming_streams', help: 'Scheduled streams not yet live.', samples: [[yt, tracked.filter(t => t.state === 'upcoming').length]] },
+      { name: 'youtube_lookup_backlog', help: 'Videos waiting for a videos.list lookup.', samples: [[{}, this.pending.size]] },
+      { name: 'youtube_api_units_today', help: 'YouTube Data API quota units used today (Pacific time).', samples: [[{}, this.api.unitsToday]] },
+      { name: 'youtube_api_paused', help: '1 while lookups are paused, for a used-up quota or after API errors.', samples: [[{}, now < this.apiPausedUntil]] },
+      { name: 'youtube_lookup_failures', help: 'Lookups that have failed in a row.', samples: [[{}, this.lookupFailures]] },
+    ];
   }
 
   private logStats() {

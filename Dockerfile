@@ -17,5 +17,5 @@ COPY --chmod=0755 bin/ /usr/local/bin/
 WORKDIR /data
 # bun in the image; numeric so Kubernetes can check runAsNonRoot
 USER 1000:1000
-EXPOSE 8080
+EXPOSE 8080 9102
 ENTRYPOINT ["bun", "/app/index.ts"]

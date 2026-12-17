@@ -4,6 +4,7 @@
 import { appendFile } from 'node:fs/promises';
 import { errFields, rootLog, type Fields } from './log.ts';
 import { NatsPublisher } from './nats.ts';
+import type { Gauge } from './metrics.ts';
 
 export type Platform = 'youtube' | 'twitch';
 
@@ -95,9 +96,10 @@ export class EventSink {
     await this.nats?.close();
   }
 
-  /** Summary for /healthz. */
-  health(): Fields {
-    return { nats_connected: this.nats?.connected };
+  /** Gauges for /metrics; none without NATS. */
+  metrics(): Gauge[] {
+    if (!this.nats) return [];
+    return [{ name: 'nats_connected', help: '1 while connected to NATS.', samples: [[{}, this.nats.connected]] }];
   }
 
   /** How the outputs are doing: a `stats` line with component=events. */

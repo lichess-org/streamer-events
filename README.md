@@ -149,7 +149,24 @@ Logs go to stdout, one JSON object per line, so Loki can ingest them as is (thro
 
 **Stats:** every `STATS_INTERVAL` seconds (60 by default), a `msg="stats"` line reports subscription health (`subs_active`, `subs_awaiting_verification`, `subs_expired`, `subs_never_verified`). It also reports the number of tracked streams, the lookup backlog and API units used today. It includes counters since the previous stats line: `pushes_received`, `pushes_rejected`, `push_entries`, `verifications`, `hub_requests`, `hub_errors`, `video_lookups`, `api_errors` and `events`. Twitch logs its own `stats` line (`component="twitch"`) with `channels`, `live`, `subscriptions` vs `subscriptions_expected`, `api_calls_total`, and counters for `notifications`, `notifications_rejected`, `verifications`, `revocations` and `events`. The outputs log one too (`component="events"`): `events`, `event_file_errors`, `webhook_delivered`, `webhook_failed`, `nats_published`, `nats_failed` and `nats_connected`.
 
-**Health:** `GET /healthz` on the callback port answers 200 while running and 503 once shutting down, with a JSON summary (channels, subscriptions, tracked streams, lookup backlog, whether the API is paused, whether NATS is connected). It doesn't fail when a platform's API is down, since a restart wouldn't help, so it suits Kubernetes liveness and readiness probes.
+**Probes:** for Kubernetes, the callback port answers `GET /livez` with 200 whenever the process responds, and `GET /readyz` with 200 while running and 503 once shutting down. The server starts only once the channels are resolved, so any answer means the monitor has started. Neither fails when a platform's API is down, since a restart wouldn't help.
+
+**Metrics:** `GET /metrics?key=<METRICS_KEY>` on `METRICS_PORT` (9102 by default) serves gauges in the Prometheus text format, read when scraped. Without the right key it answers 403. `METRICS_KEY` must be at least 16 characters; when it's unset, or `METRICS_PORT` is 0, there's no `/metrics`. It's a port of its own because the callback port is public. The key is checked in constant time and never logged (request logs carry only the path). `platform` is `youtube` or `twitch`:
+
+| metric | meaning |
+| --- | --- |
+| `streamer_events_channels{platform}` | channels watched |
+| `streamer_events_subscriptions{platform}` | YouTube: verified WebSub leases not yet expired; Twitch: EventSub subscriptions held |
+| `streamer_events_subscriptions_expected{platform}` | YouTube: one per channel; Twitch: two (online and offline) |
+| `streamer_events_live_streams{platform}` | streams live now |
+| `streamer_events_upcoming_streams{platform="youtube"}` | scheduled streams not yet live |
+| `streamer_events_youtube_lookup_backlog` | videos waiting for a lookup |
+| `streamer_events_youtube_api_units_today` | quota units used today |
+| `streamer_events_youtube_api_paused` | 1 while lookups are paused (quota used up, or backing off after errors) |
+| `streamer_events_youtube_lookup_failures` | lookups failed in a row |
+| `streamer_events_nats_connected` | 1 while connected to NATS; only with `NATS_URL` |
+
+Counters (pushes, notifications, API calls, events delivered) are in the `stats` log lines only.
 
 ### Loki
 

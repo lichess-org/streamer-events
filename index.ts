@@ -3,9 +3,11 @@ import { YouTubeMonitor } from './src/youtube.ts';
 import { TwitchMonitor } from './src/twitch.ts';
 import { EventSink } from './src/events.ts';
 import { startServer, type Route } from './src/server.ts';
+import { renderMetrics } from './src/metrics.ts';
 import { loadConfig, type Config } from './src/config.ts';
 import { splitChannels } from './src/channels.ts';
 import { errFields, rootLog } from './src/log.ts';
+import { createHash, timingSafeEqual } from 'node:crypto';
 
 // usage: bun index.ts
 // Configured by environment variables only (Bun also loads .env): see .env.example and src/config.ts.
@@ -55,6 +57,7 @@ log.info('starting', {
   twitch_entries: lists.twitch.length,
   skipped_entries: lists.skipped.length,
   port: cfg.port,
+  metrics_port: (cfg.metricsKey && cfg.metricsPort) || undefined,
   webhook: !!cfg.webhook,
   nats: cfg.natsUrl ? `${cfg.natsUrl} ${cfg.natsSubject}.>` : undefined,
   event_file: cfg.eventFile || undefined,
@@ -70,8 +73,10 @@ try {
     if (youtube && twitch.path === youtube.path)
       throw new Error(`PUBLIC_URL and the Twitch callback both use the path ${twitch.path}; give them different paths`);
   }
+  if (cfg.metricsKey && cfg.metricsKey.length < 16) throw new Error('METRICS_KEY must be at least 16 characters');
+  if (cfg.metricsPort === cfg.port) throw new Error(`METRICS_PORT and PORT are both ${cfg.port}; the callback port is public, so give /metrics its own`);
   for (const m of [youtube, twitch])
-    if (m?.path === '/healthz') throw new Error('/healthz is the health check; use another path for the callback');
+    if (m && ['/livez', '/readyz'].includes(m.path)) throw new Error(`${m.path} is a probe; use another path for the callback`);
 
   await youtube?.init();
   await twitch?.init();
@@ -79,22 +84,34 @@ try {
   let stopping = false;
   const startedAt = Date.now();
   const routes = new Map<string, Route>();
-  // For Kubernetes probes: 200 while running, 503 once shutting down. It doesn't fail when a
-  // platform's API is down, since restarting wouldn't help; the body says how things are.
-  routes.set('/healthz', async req => {
-    const body = {
-      ok: !stopping,
-      uptime_s: Math.round((Date.now() - startedAt) / 1000),
-      youtube: youtube?.health(),
-      twitch: twitch?.health(),
-      outputs: sink.health(),
-    };
-    const res = req.method === 'HEAD' ? new Response(null, { status: stopping ? 503 : 200 }) : Response.json(body, { status: stopping ? 503 : 200 });
-    return [res, {}];
-  });
+  // Kubernetes probes. The server starts only once the monitors are initialized, so any answer means started.
+  // Neither fails when a platform's API is down: a restart wouldn't help.
+  routes.set('/livez', async () => [new Response('ok'), {}]);
+  routes.set('/readyz', async () => [new Response(stopping ? 'stopping' : 'ok', { status: stopping ? 503 : 200 }), {}]);
   if (youtube) routes.set(youtube.path, youtube.route);
   if (twitch) routes.set(twitch.path, twitch.route);
   const server = startServer(cfg.port, routes);
+  // Prometheus text for telegraf, on a port of its own (the callback port is public), and only with
+  // ?key=METRICS_KEY. Hashing both sides first gives timingSafeEqual equal lengths.
+  const sha = (s: string) => createHash('sha256').update(s).digest();
+  const metricsKey = cfg.metricsKey ? sha(cfg.metricsKey) : undefined;
+  const metrics = cfg.metricsPort && metricsKey
+    ? startServer(
+        cfg.metricsPort,
+        new Map<string, Route>([
+          [
+            '/metrics',
+            async (_req, url) => {
+              const key = url.searchParams.get('key');
+              if (!key || !timingSafeEqual(sha(key), metricsKey)) return [new Response('forbidden', { status: 403 }), {}];
+              const text = renderMetrics([...(youtube?.metrics() ?? []), ...(twitch?.metrics() ?? []), ...sink.metrics()]);
+              return [new Response(text, { headers: { 'Content-Type': 'text/plain; version=0.0.4' } }), {}];
+            },
+          ],
+        ]),
+        'metrics',
+      )
+    : undefined;
 
   youtube?.run();
   twitch?.run();
@@ -110,6 +127,7 @@ try {
       process.exit(1);
     }, SHUTDOWN_TIMEOUT).unref();
     server.stop();
+    metrics?.stop();
     await Promise.all([youtube?.stop(), twitch?.stop()]);
     await sink.close();
     log.info('shut down', { duration_ms: Date.now() - t0 });

@@ -12,6 +12,7 @@ import { TwitchApi, TwitchApiError, type Subscription } from './twitch-api.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { Config } from './config.ts';
 import type { EventSink } from './events.ts';
+import type { Gauge } from './metrics.ts';
 
 const TYPES = ['stream.online', 'stream.offline'];
 /** subscription statuses that will deliver (or are about to) */
@@ -508,14 +509,19 @@ export class TwitchMonitor {
     for (const [id, at] of this.recentlyEnded) if (now - at > 30 * 60_000) this.recentlyEnded.delete(id);
   }
 
-  /** Summary for /healthz. */
-  health(): Fields {
-    return {
-      channels: this.channels.size,
-      subscriptions: Object.keys(this.state.subs).length,
-      subscriptions_expected: this.channels.size * TYPES.length,
-      live: Object.keys(this.state.live).length,
-    };
+  /** Gauges for /metrics. */
+  metrics(): Gauge[] {
+    const tw = { platform: 'twitch' };
+    return [
+      { name: 'channels', help: 'Channels watched.', samples: [[tw, this.channels.size]] },
+      {
+        name: 'subscriptions',
+        help: 'Push subscriptions in effect (Twitch: EventSub subscriptions held, online and offline per channel).',
+        samples: [[tw, Object.keys(this.state.subs).length]],
+      },
+      { name: 'subscriptions_expected', help: 'Push subscriptions there should be.', samples: [[tw, this.channels.size * TYPES.length]] },
+      { name: 'live_streams', help: 'Streams live now.', samples: [[tw, Object.keys(this.state.live).length]] },
+    ];
   }
 
   private logStats() {

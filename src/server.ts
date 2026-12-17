@@ -9,7 +9,7 @@ const log = rootLog.child({ component: 'http' });
 /** Handles one request; the returned fields are added to the request's log line. */
 export type Route = (req: Request, url: URL) => Promise<[Response, Fields]>;
 
-export function startServer(port: number, routes: Map<string, Route>): Server<undefined> {
+export function startServer(port: number, routes: Map<string, Route>, what = 'callback'): Server<undefined> {
   const server = Bun.serve({
     port,
     fetch: async (req, server) => {
@@ -38,6 +38,6 @@ export function startServer(port: number, routes: Map<string, Route>): Server<un
       return res;
     },
   });
-  log.info('callback server listening', { port: server.port, paths: [...routes.keys()] });
+  log.info(`${what} server listening`, { port: server.port, paths: [...routes.keys()] });
   return server;
 }
