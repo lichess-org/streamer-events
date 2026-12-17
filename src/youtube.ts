@@ -46,16 +46,19 @@ interface State {
 }
 
 /**
- * A pushed video whose first lookup found a regular video. A broadcast scheduled from YouTube Studio
- * is pushed as soon as it's created, and for a short while the API can show it as a plain video,
- * without its live-stream details. It's in `seen` by then, so later pushes for it are ignored, and
- * without a second look its go-live would be missed.
+ * A video in `seen` to look up again. A broadcast created in YouTube Studio is pushed as soon as it's
+ * created, often hours before it goes live, and until then the API can show it as a plain video,
+ * without its live-stream details. Without another look its go-live would be missed. So a pushed video
+ * whose first lookup finds a regular video is looked at again on a timer (RELOOK_AFTER), and a later
+ * push for a video in `seen` (YouTube pushes within seconds of a go-live) queues a look too.
  */
 interface Relook {
-  /** when the first lookup found a regular video (ms) */
+  /** when the first lookup found a regular video, or when the push came for one seen before (ms) */
   firstAt: number;
-  /** relooks done so far; the next is due at firstAt + RELOOK_AFTER[n] */
+  /** timed relooks done so far; the next is due at firstAt + RELOOK_AFTER[n] */
   n: number;
+  /** a push came for it at this time: look now, ahead of the timer (ms) */
+  pushedAt?: number;
 }
 
 /** why a video is being looked up, for the event's log line */
@@ -446,8 +449,14 @@ export class YouTubeMonitor {
       for (const e of entries) {
         let action: string;
         if (!this.channels.has(e.channelId)) action = 'ignored_unwatched_channel';
-        else if (this.seen.has(e.videoId) && !this.state.tracked[e.videoId]) action = 'ignored_finished_video';
-        else {
+        else if (this.seen.has(e.videoId) && !this.state.tracked[e.videoId]) {
+          // maybe a broadcast that looked like a plain video when first looked up, and now goes live
+          const r = this.state.relook[e.videoId];
+          action = r?.pushedAt !== undefined ? 'relook_already_queued' : 'relook_queued';
+          if (r) r.pushedAt ??= Date.now();
+          else this.state.relook[e.videoId] = { firstAt: Date.now(), n: RELOOK_AFTER.length, pushedAt: Date.now() };
+          this.store.dirty = true;
+        } else {
           const queuedBefore = this.pending.get(e.videoId);
           action = queuedBefore ? 'already_queued' : 'queued';
           // a push says this video changed just now: it isn't initial, whatever queued it before
@@ -607,7 +616,7 @@ export class YouTubeMonitor {
   private addRelooks(batch: Map<string, Lookup>, now: number) {
     const due: [string, number][] = [];
     for (const [id, r] of Object.entries(this.state.relook)) {
-      const at = r.firstAt + (RELOOK_AFTER[r.n] ?? 0);
+      const at = r.pushedAt ?? r.firstAt + (RELOOK_AFTER[r.n] ?? Infinity);
       if (at <= now && !batch.has(id)) due.push([id, at]);
     }
     if (!due.length) return;
@@ -624,7 +633,10 @@ export class YouTubeMonitor {
     const r = this.state.relook[id];
     if (!r) return;
     this.counters.relooks++;
-    if (this.state.tracked[id] || ++r.n >= RELOOK_AFTER.length) delete this.state.relook[id];
+    // a look for a push leaves the timed ones as they were
+    if (r.pushedAt !== undefined) delete r.pushedAt;
+    else r.n++;
+    if (this.state.tracked[id] || r.n >= RELOOK_AFTER.length) delete this.state.relook[id];
     this.store.dirty = true;
   }
 
@@ -764,7 +776,7 @@ export class YouTubeMonitor {
       ...this.chFields(info.channelId),
       video_id: info.videoId,
       state: info.state,
-      relook: r.n + 1,
+      relook_cause: r.pushedAt !== undefined ? 'push' : 'timer',
       first_lookup_ago_ms: Date.now() - r.firstAt,
     });
   }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
+import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,6 +36,16 @@ function push(id: string) {
   mon.pending.set(id, { initial: false, via: 'push', queuedAt: Date.now() });
 }
 
+/** a signed push through the real callback route, as the hub sends it */
+async function hubPush(id: string) {
+  const body = `<feed><entry><yt:videoId>${id}</yt:videoId><yt:channelId>${CH}</yt:channelId></entry></feed>`;
+  const sig = 'sha1=' + createHmac('sha1', mon.secret).update(body).digest('hex');
+  const url = 'https://example.test/websub';
+  const [res, fields] = await m.route(new Request(url, { method: 'POST', body, headers: { 'x-hub-signature': sig } }), new URL(url));
+  expect(res.status).toBe(204);
+  return fields;
+}
+
 const flush = () => mon.flush() as Promise<void>;
 const types = () => events.map(e => `${e.type}:${e.platform === 'youtube' ? e.youtube.videoId : ''}`);
 
@@ -59,6 +70,7 @@ beforeEach(() => {
   mon = m as any;
   mon.channels.set(CH, { channelId: CH, name: 'Chess' });
   mon.lichess.set(CH, 'someone');
+  mon.secret = 'test-secret';
   mon.api = {
     unitsToday: 0,
     quota: undefined,
@@ -219,4 +231,79 @@ test('relooks survive a failed API call', async () => {
   at(RELOOK_AFTER[0]! + RELOOK_MAX_WAIT + 10 * MIN); // past the backoff
   await flush();
   expect(mon.state.relook.v1.n).toBe(1);
+});
+
+// what happened to fUTsJ57sHp8: created at 05:04, a plain video until it went live at 18:51
+test('a push for a seen video, e.g. at go-live hours later, gets a look', async () => {
+  const id = 'fUTsJ57sHp8';
+  videos.set(id, video(id, 'video'));
+  await hubPush(id);
+  await flush();
+  at(RELOOK_AFTER[0]! + RELOOK_MAX_WAIT);
+  await flush();
+  at(RELOOK_AFTER[1]! + RELOOK_MAX_WAIT);
+  await flush();
+  expect(mon.state.relook[id]).toBeUndefined(); // timed relooks used up, found nothing
+  expect(calls.length).toBe(3);
+
+  at(14 * 3600_000);
+  videos.set(id, video(id, 'live', { actualStart: new Date(Date.now() - 2000).toISOString() }));
+  await hubPush(id);
+  // the go-live push alone waits for company or RELOOK_MAX_WAIT...
+  await flush();
+  expect(calls.length).toBe(3);
+  // ...and rides along with the next lookup made anyway
+  videos.set('otherVideo1', video('otherVideo1', 'video'));
+  push('otherVideo1');
+  await flush();
+  expect(calls.at(-1)?.sort()).toEqual(['otherVideo1', id].sort());
+  expect(types().sort()).toEqual([`stream_live:${id}`, `video_uploaded:${id}`, 'video_uploaded:otherVideo1']);
+  expect(mon.state.tracked[id].state).toBe('live');
+  expect(mon.state.relook[id]).toBeUndefined();
+});
+
+test('a push for a seen video gets its own call after RELOOK_MAX_WAIT', async () => {
+  const id = 'aaaaaaaaaaa';
+  videos.set(id, video(id, 'video'));
+  mon.markSeen(id);
+  at(3600_000);
+  await hubPush(id);
+  await flush();
+  expect(calls.length).toBe(0);
+  at(3600_000 + RELOOK_MAX_WAIT);
+  await flush();
+  expect(calls).toEqual([[id]]);
+  expect(mon.state.relook[id]).toBeUndefined();
+  expect(types()).toEqual([]); // still the same plain video: nothing new to report
+});
+
+test('a push during timed relooks looks now and keeps the timer', async () => {
+  const id = 'bbbbbbbbbbb';
+  videos.set(id, video(id, 'video'));
+  await hubPush(id);
+  await flush();
+  at(MIN);
+  expect(await hubPush(id)).toMatchObject({ queued: 0 });
+  expect(mon.state.relook[id]).toEqual({ firstAt: T0, n: 0, pushedAt: T0 + MIN });
+  await hubPush(id); // a second push before the look: still one look
+  at(MIN + RELOOK_MAX_WAIT);
+  await flush();
+  expect(calls).toEqual([[id], [id]]);
+  expect(mon.state.relook[id]).toEqual({ firstAt: T0, n: 0 });
+  at(RELOOK_AFTER[0]! + RELOOK_MAX_WAIT);
+  await flush();
+  expect(mon.state.relook[id]).toEqual({ firstAt: T0, n: 1 });
+});
+
+test('a push for a stream that already ended looks once and stops', async () => {
+  const id = 'ccccccccccc';
+  videos.set(id, video(id, 'ended', { actualStart: '2026-12-17T10:00:00Z', actualEnd: '2026-12-17T12:00:00Z' }));
+  await hubPush(id);
+  await flush();
+  at(3600_000);
+  await hubPush(id);
+  at(3600_000 + RELOOK_MAX_WAIT);
+  await flush();
+  expect(calls.length).toBe(2);
+  expect(mon.state.relook).toEqual({});
 });
