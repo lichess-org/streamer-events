@@ -47,21 +47,21 @@ If the same channel is listed for two Lichess users, the first entry wins. The `
 devenv shell -- validate              # or: bun validate.ts
 ```
 
-This looks up every entry in the channel list and prints a report: a summary, counts by problem type, and every problem entry with its position in the list and the reason. It uses the YouTube API key and the Twitch credentials but not `PUBLIC_URL`, so you can run it before setting up the tunnel.
+This looks up every entry in the channel list and prints a report: a summary, counts by problem type, and every problem entry. Each problem entry shows its position in the list, the Lichess user, the platform and the channel as written, then what is wrong (e.g. which handle, id or login wasn't found, or which entry it duplicates) and a `fix:` line saying what to do. It uses the YouTube API key and the Twitch credentials but not `PUBLIC_URL`, so you can run it before setting up the tunnel.
 
-| problem             | severity | meaning                                                            |
-| ------------------- | -------- | ------------------------------------------------------------------ |
-| `invalid_format`    | error    | missing `lichess` or `channel`, or `channel` isn't valid for its type (the reason says why) |
-| `not_found`         | error    | no channel or user has this handle, id or login                    |
-| `lookup_failed`     | error    | the API request failed (e.g. a network error)                      |
-| `not_checked`       | error    | the daily YouTube quota ran out first, or that platform's credentials aren't set |
-| `duplicate_entry`   | warning  | the same entry is listed twice                                     |
-| `duplicate_channel` | warning  | a different entry already points to the same channel              |
-| `no_videos`         | warning  | the channel exists but has no public videos                        |
-| `other_type`        | warning  | `type` isn't `youtube` or `twitch`, so the entry is skipped        |
+| problem             | severity | meaning                                                            | what to do |
+| ------------------- | -------- | ------------------------------------------------------------------ | ---------- |
+| `invalid_format`    | error    | missing `lichess` or `channel`, or `channel` isn't valid for its type (the reason says why) | correct or remove the entry |
+| `not_found`         | error    | no YouTube channel or Twitch user has this handle, id or login     | check the channel (the report gives its URL), then correct or remove the entry |
+| `lookup_failed`     | error    | the API request failed (e.g. a network error)                      | run `validate` again |
+| `not_checked`       | error    | the daily YouTube quota ran out first, or that platform's credentials aren't set | run again after the quota resets, or set the credentials |
+| `duplicate_entry`   | warning  | the same channel, written the same way, is listed twice            | same user: delete the later entry. Different users: only the first gets the events, so keep the owner's entry |
+| `duplicate_channel` | warning  | a different entry (e.g. the handle vs the id) points to the same channel | as for `duplicate_entry` |
+| `no_videos`         | warning  | the channel exists but has no public videos                        | nothing, if it's the right channel |
+| `other_type`        | warning  | `type` isn't `youtube` or `twitch`, so the entry is skipped        | set `type`, or remove the entry |
 
 - `--verbose` also lists every valid channel, with its name and id, plus the handle and video count (YouTube) or login (Twitch).
-- `--json` prints the report as JSON, for scripts. Combined with `--verbose`, it gives you every channel's id, so you can replace handles with ids.
+- `--json` prints the report as JSON, for scripts. Each problem entry has `problem`, `reason` and `fix`. Combined with `--verbose`, it gives you every channel's id, so you can replace handles with ids.
 
 The exit code is 0 when there are no errors (warnings are allowed), 1 when any entry has an error, and 2 when the check couldn't run, for example because the API key or Twitch credentials are invalid. Validation costs the same YouTube quota as the monitor's first lookup: 1 unit per 50 ids, plus 1 per handle. Twitch lookups take 1 call per 100 channels.
 
