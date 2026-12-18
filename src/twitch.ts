@@ -29,6 +29,7 @@ interface LiveStream {
   streamId: string;
   title: string;
   category: string;
+  language?: string;
   startedAt: string;
   /** when this monitor learned of it (ms) */
   detectedAt: number;
@@ -408,7 +409,7 @@ export class TwitchMonitor {
       this.updateNames(s.userId, s.login, s.name);
       const prev = this.state.live[s.userId];
       if (prev?.streamId === s.id) {
-        Object.assign(prev, { title: s.title, category: s.category });
+        Object.assign(prev, { title: s.title, category: s.category, language: s.language });
         this.store.dirty = true;
         continue;
       }
@@ -416,7 +417,7 @@ export class TwitchMonitor {
         await this.endStream(s.userId, 'replaced_by_new_stream');
         ended++;
       }
-      const live: LiveStream = { streamId: s.id, title: s.title, category: s.category, startedAt: s.startedAt, detectedAt: Date.now() };
+      const live: LiveStream = { streamId: s.id, title: s.title, category: s.category, language: s.language, startedAt: s.startedAt, detectedAt: Date.now() };
       this.state.live[s.userId] = live;
       this.store.dirty = true;
       wentLive++;
@@ -475,6 +476,7 @@ export class TwitchMonitor {
         channelId: userId,
         channelName: ch.name,
         title: live.title,
+        language: live.language,
         url: `https://www.twitch.tv/${ch.login}`,
         actualStart: live.startedAt,
         ...extra,

@@ -849,6 +849,7 @@ export class YouTubeMonitor {
         channelId: info.channelId,
         channelName: info.channelName || this.name(info.channelId),
         title: info.title,
+        language: info.language,
         url: info.url,
         actualStart: info.actualStart,
         actualEnd: info.actualEnd,

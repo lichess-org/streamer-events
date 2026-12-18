@@ -23,6 +23,8 @@ export interface TwitchStream {
   name: string;
   title: string;
   category: string;
+  /** e.g. "en"; "other" when the broadcaster picked none of Twitch's languages */
+  language?: string;
   /** "live" for normal broadcasts */
   type: string;
   startedAt: string;
@@ -172,6 +174,7 @@ export class TwitchApi {
           name: s.user_name || s.user_login,
           title: s.title ?? '',
           category: s.game_name ?? '',
+          language: s.language || undefined,
           type: s.type,
           startedAt: s.started_at,
         });
@@ -179,11 +182,11 @@ export class TwitchApi {
     return out;
   }
 
-  /** A channel's current title and category; available even before the stream shows up in `streams`. */
-  async channel(userId: string): Promise<{ title: string; category: string } | undefined> {
+  /** A channel's current title, category and language; available even before the stream shows up in `streams`. */
+  async channel(userId: string): Promise<{ title: string; category: string; language?: string } | undefined> {
     const json = await this.call('GET', 'channels', [['broadcaster_id', userId]]);
     const c = json.data?.[0];
-    return c ? { title: c.title ?? '', category: c.game_name ?? '' } : undefined;
+    return c ? { title: c.title ?? '', category: c.game_name ?? '', language: c.broadcaster_language || undefined } : undefined;
   }
 
   /** Every EventSub subscription of this app (all callbacks, including other services using the same app). */

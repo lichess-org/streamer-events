@@ -15,6 +15,8 @@ export interface VideoInfo {
   channelId: string;
   channelName: string;
   title: string;
+  /** defaultAudioLanguage, else defaultLanguage; often unset */
+  language?: string;
   state: VideoState;
   scheduledStart?: string;
   actualStart?: string;
@@ -128,7 +130,7 @@ export class YouTubeApi {
         part: 'snippet,liveStreamingDetails',
         id: ids.slice(i, i + BATCH).join(','),
         fields:
-          'items(id,snippet(title,channelId,channelTitle,liveBroadcastContent),liveStreamingDetails(scheduledStartTime,actualStartTime,actualEndTime))',
+          'items(id,snippet(title,channelId,channelTitle,liveBroadcastContent,defaultAudioLanguage,defaultLanguage),liveStreamingDetails(scheduledStartTime,actualStartTime,actualEndTime))',
         maxResults: String(BATCH),
       });
       for (const item of body.items ?? []) out.set(item.id, toVideoInfo(item));
@@ -181,6 +183,7 @@ function toVideoInfo(item: any): VideoInfo {
     channelId: s.channelId,
     channelName: s.channelTitle,
     title: s.title,
+    language: s.defaultAudioLanguage || s.defaultLanguage || undefined,
     ...classify(s.liveBroadcastContent, item.liveStreamingDetails),
     url: `https://www.youtube.com/watch?v=${item.id}`,
   };

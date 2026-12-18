@@ -28,6 +28,9 @@ interface BaseEvent {
   /** YouTube channel title, or Twitch display name */
   channelName: string;
   title: string;
+  /** language code the platform reports: Twitch's stream language ("en", "other"), or YouTube's
+   *  default audio language, else default metadata language ("en-US"); absent when not set */
+  language?: string;
   url: string;
   actualStart?: string;
   actualEnd?: string;
@@ -151,6 +154,7 @@ export class EventSink {
       stream_id: tw?.streamId,
       title: ev.title,
       category: tw?.category,
+      language: ev.language,
       url: ev.url,
       scheduled_start: yt?.scheduledStart,
       actual_start: ev.actualStart,
