@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RELOOK_AFTER, RELOOK_MAX_WAIT, YouTubeMonitor } from './youtube.ts';
+import { FAST_AFTER_START, LATE_INTERVAL, LATE_UNTIL, OVERDUE_INTERVAL, OVERDUE_SLOWER_AFTER, OVERDUE_SLOW_INTERVAL, RELOOK_AFTER, RELOOK_MAX_WAIT, YouTubeMonitor } from './youtube.ts';
 import { setLogLevel } from './log.ts';
 import type { Config } from './config.ts';
 import type { EventSink, MonitorEvent } from './events.ts';
@@ -306,4 +306,61 @@ test('a push for a stream that already ended looks once and stops', async () => 
   await flush();
   expect(calls.length).toBe(2);
   expect(mon.state.relook).toEqual({});
+});
+
+/** starts tracking a stream as the first lookup of a push would */
+async function trackStream(id: string, state: VideoState, extra: Partial<VideoInfo> = {}) {
+  videos.set(id, video(id, state, extra));
+  push(id);
+  await flush();
+}
+
+test('streams not yet due fill the spare places of a call, and fall into step', async () => {
+  await trackStream('live1', 'live', { actualStart: new Date(T0).toISOString() });
+  at(MIN);
+  await trackStream('live2', 'live', { actualStart: new Date(T0).toISOString() });
+  // live1 was not due, but rode along with live2's lookup
+  expect(calls.at(-1)?.sort()).toEqual(['live1', 'live2']);
+  expect(mon.nextCheck.get('live1')).toBe(mon.nextCheck.get('live2'));
+
+  // from now on both are checked in one call every LIVE_CHECK_INTERVAL
+  const before = calls.length;
+  at(MIN + 2 * MIN);
+  await flush();
+  expect(calls.length).toBe(before + 1);
+  expect(calls.at(-1)?.sort()).toEqual(['live1', 'live2']);
+});
+
+test('early checks take only the spare places, soonest due first', async () => {
+  for (let i = 0; i < 49; i++) {
+    videos.set(`l${i}`, video(`l${i}`, 'live'));
+    mon.state.tracked[`l${i}`] = { channelId: CH, title: '', state: 'live', wasScheduled: false, trackedAt: T0 };
+    mon.nextCheck.set(`l${i}`, T0 + (i + 1) * 1000);
+  }
+  videos.set('p', video('p', 'video'));
+  videos.set('q', video('q', 'video'));
+  push('p');
+  push('q');
+  await flush();
+  expect(calls.length).toBe(1);
+  expect(calls[0]!.length).toBe(50);
+  expect(calls[0]).toContain('l0');
+  expect(calls[0]).not.toContain('l48'); // due last: no room left
+  expect(mon.api.unitsToday).toBe(1);
+});
+
+test('checks of a late scheduled stream back off', async () => {
+  const start = 20 * MIN; // from T0
+  await trackStream('s1', 'upcoming', { scheduledStart: new Date(T0 + start).toISOString() });
+  const interval = () => mon.nextCheck.get('s1') - Date.now();
+  const checkAt = async (ms: number) => {
+    at(ms);
+    mon.schedule('s1');
+    return interval();
+  };
+  expect(await checkAt(start - 5 * MIN)).toBe(10_000);
+  expect(await checkAt(start + FAST_AFTER_START - 1000)).toBe(10_000);
+  expect(await checkAt(start + FAST_AFTER_START + 1000)).toBe(LATE_INTERVAL);
+  expect(await checkAt(start + LATE_UNTIL + 1000)).toBe(OVERDUE_INTERVAL);
+  expect(await checkAt(start + OVERDUE_SLOWER_AFTER + 1000)).toBe(OVERDUE_SLOW_INTERVAL);
 });

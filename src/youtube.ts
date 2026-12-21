@@ -77,6 +77,18 @@ const DROP_UPCOMING_AFTER = 7 * 24 * 3600_000;
 const VERIFY_TIMEOUT = 30 * 60_000;
 const SUBSCRIBE_GAP = 200; // ms between hub requests
 const QUOTA_WARN = 8000;
+/**
+ * Checks of a scheduled stream that hasn't gone live, by how late it is: every UPCOMING_FAST_INTERVAL
+ * until FAST_AFTER_START past its scheduled start, then every LATE_INTERVAL until LATE_UNTIL, then
+ * every OVERDUE_INTERVAL, and every OVERDUE_SLOW_INTERVAL once OVERDUE_SLOWER_AFTER late (many are
+ * never streamed, and are dropped only after DROP_UPCOMING_AFTER).
+ */
+export const FAST_AFTER_START = 10 * 60_000;
+export const LATE_INTERVAL = 30_000;
+export const LATE_UNTIL = 3600_000;
+export const OVERDUE_INTERVAL = 15 * 60_000;
+export const OVERDUE_SLOWER_AFTER = 24 * 3600_000;
+export const OVERDUE_SLOW_INTERVAL = 3600_000;
 const MAX_PER_FLUSH = 500; // 10 API calls
 /** after the first lookup, when to look again at a pushed video that looked like a regular upload */
 export const RELOOK_AFTER = [5 * 60_000, 30 * 60_000];
@@ -530,6 +542,7 @@ export class YouTubeMonitor {
     }
     this.addRelooks(batch, now);
     if (!batch.size) return;
+    const early = this.addEarlyChecks(batch, now);
 
     this.flushing = true;
     const started = Date.now();
@@ -564,7 +577,8 @@ export class YouTubeMonitor {
       checkLog.debug('batch checked', {
         videos: batch.size,
         due_checks: due,
-        new_lookups: batch.size - due,
+        early_checks: early,
+        new_lookups: batch.size - due - early,
         missing,
         backlog: this.pending.size,
         api_units: this.api.unitsToday - unitsBefore,
@@ -628,6 +642,20 @@ export class YouTubeMonitor {
     for (const [id, at] of due.slice(0, room)) batch.set(id, { initial: false, via: 'relook', queuedAt: at });
   }
 
+  /**
+   * Fills the places left in the batch's last call with tracked streams not yet due, soonest first.
+   * A call costs 1 unit for 1 id or 50, so these checks are free. Each resets its stream's timer to
+   * this call, so streams fall into step and later checks share calls rather than each making one.
+   * Returns how many were added.
+   */
+  private addEarlyChecks(batch: Map<string, Lookup>, now: number): number {
+    const room = Math.ceil(batch.size / BATCH) * BATCH - batch.size;
+    if (!room) return 0;
+    const next = [...this.nextCheck].filter(([id]) => !batch.has(id)).sort((a, b) => a[1] - b[1]);
+    for (const [id] of next.slice(0, room)) batch.set(id, { initial: false, via: 'recheck', queuedAt: now });
+    return Math.min(room, next.length);
+  }
+
   /** After a relook: schedule the next one, or stop once the video is tracked or none are left. */
   private relooked(id: string) {
     const r = this.state.relook[id];
@@ -672,12 +700,16 @@ export class YouTubeMonitor {
       if (until > window) {
         delay = Math.min(this.cfg.upcomingSlowInterval * 1000, until - window);
         phase = 'upcoming_slow';
-      } else if (until > -3600_000) {
-        delay = this.cfg.upcomingFastInterval * 1000; // streams often start late
+      } else if (until > -FAST_AFTER_START) {
+        delay = this.cfg.upcomingFastInterval * 1000; // streams often start a little late
         phase = 'upcoming_fast';
+      } else if (until > -LATE_UNTIL) {
+        delay = Math.max(LATE_INTERVAL, this.cfg.upcomingFastInterval * 1000);
+        phase = 'upcoming_late';
       } else {
-        delay = 5 * 60_000;
-        phase = 'upcoming_overdue';
+        // the go-live push still announces it at once; these checks only back that up
+        delay = until > -OVERDUE_SLOWER_AFTER ? OVERDUE_INTERVAL : OVERDUE_SLOW_INTERVAL;
+        phase = until > -OVERDUE_SLOWER_AFTER ? 'upcoming_overdue' : 'upcoming_overdue_slow';
       }
     }
     const prev = this.nextCheck.get(videoId);
