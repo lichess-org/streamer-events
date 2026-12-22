@@ -101,6 +101,8 @@ Both take the same options as locally, and both use the production credentials a
    A broadcast created in YouTube Studio is pushed as soon as it's created, often hours before it goes live, and until then the API can show it as a plain video, without its stream details. So a pushed video that looks like a regular upload is looked up twice more, about 5 and 30 minutes later, and any later push for a video already looked up (YouTube pushes within seconds of a go-live) gets it looked up again. These relooks fill the spare places in calls made anyway, and get a call of their own only once 50 are due or one has waited 5 minutes, so they cost a few hundred units a day at most. A relook that finds the same plain video logs nothing new.
 3. **Startup sweep.** On startup it reads each channel's public RSS feed, which lists the latest ~15 videos, to find anything missed while the monitor wasn't running.
 
+YouTube pushes edits to existing videos the same way as new ones, so a video published more than 48 hours ago is never reported as `video_uploaded`. This also means uploads from more than 48 hours before a restart aren't reported.
+
 So scheduled streams are detected within about `UPCOMING_FAST_INTERVAL` of going live. Unscheduled streams are detected as soon as the push arrives, typically seconds to a minute after they start.
 
 ### Twitch
@@ -126,7 +128,7 @@ So Twitch streams are usually detected within seconds of going live, and at the 
 | `stream_updated`     | a live stream's title, category or language changes (Twitch) |
 | `stream_ended`       | a live stream ends (YouTube and Twitch)           |
 | `stream_canceled`    | a scheduled stream is deleted, made private, or turned into a regular video (YouTube) |
-| `video_uploaded`     | a regular video is published (YouTube)            |
+| `video_uploaded`     | a regular video is published (YouTube); not edits to old videos |
 
 Every event has `type`, `platform` (`youtube` or `twitch`), `at` (when this monitor saw it), the streamer's Lichess username in `lichess`, `channelId` and `channelName` (for Twitch, the user id and display name), `title` and `url`, plus `language` when the platform reports one: Twitch's stream language (e.g. `en`, or `other`), or for YouTube the video's default audio language, else its default language (e.g. `en-US`; often unset). Fields that only one platform has are nested under an object named after it: YouTube events have `youtube.videoId`, plus `youtube.scheduledStart` for scheduled streams and `youtube.unscheduled` on `stream_live`. Twitch events have `twitch.login`, `twitch.streamId` and `twitch.category` (e.g. `Chess`; absent when the channel has none). Fields without a value are left out. A `stream_updated` has the same fields as the stream's `stream_live` (without `detectionDelay`), with the new values; match it to the stream by `twitch.streamId`. Its log line also has `changed` and the old values (`previous_title`, etc.). The shape is the `MonitorEvent` type in `src/events.ts`. A YouTube go-live:
 

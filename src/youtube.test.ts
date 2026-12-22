@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FAST_AFTER_START, LATE_INTERVAL, LATE_UNTIL, OVERDUE_INTERVAL, OVERDUE_SLOWER_AFTER, OVERDUE_SLOW_INTERVAL, RELOOK_AFTER, RELOOK_MAX_WAIT, YouTubeMonitor } from './youtube.ts';
+import { FAST_AFTER_START, LATE_INTERVAL, LATE_UNTIL, OVERDUE_INTERVAL, OVERDUE_SLOWER_AFTER, OVERDUE_SLOW_INTERVAL, RELOOK_AFTER, RELOOK_MAX_WAIT, UPLOAD_MAX_AGE, YouTubeMonitor } from './youtube.ts';
 import { setLogLevel } from './log.ts';
 import type { Config } from './config.ts';
 import type { EventSink, MonitorEvent } from './events.ts';
@@ -143,6 +143,33 @@ test('a real upload is looked at twice more, then dropped, with one video_upload
   at(2 * 3600_000);
   await flush();
   expect(calls.length).toBe(3);
+});
+
+test('an edit to an old video is not reported as an upload', async () => {
+  const id = 'oldVideo111';
+  videos.set(id, video(id, 'video', { publishedAt: '2026-07-20T12:00:00Z' }));
+  await hubPush(id);
+  await flush();
+  expect(calls).toEqual([[id]]);
+  expect(types()).toEqual([]);
+  expect(mon.seen.has(id)).toBe(true);
+
+  // still looked at again, in case it's a broadcast that goes live later
+  videos.set(id, video(id, 'live', { publishedAt: '2026-07-20T12:00:00Z', actualStart: new Date(T0 + 4 * MIN).toISOString() }));
+  at(RELOOK_AFTER[0]! + RELOOK_MAX_WAIT);
+  await flush();
+  expect(types()).toEqual([`stream_live:${id}`]);
+});
+
+test('uploads are reported up to UPLOAD_MAX_AGE after publishing, from pushes and sweeps', async () => {
+  const published = (age: number) => ({ publishedAt: new Date(T0 - age).toISOString() });
+  for (const via of ['push', 'sweep']) {
+    videos.set(`${via}-new`, video(`${via}-new`, 'video', published(UPLOAD_MAX_AGE)));
+    videos.set(`${via}-old`, video(`${via}-old`, 'video', published(UPLOAD_MAX_AGE + 1000)));
+    for (const age of ['new', 'old']) mon.pending.set(`${via}-${age}`, { initial: false, via, queuedAt: Date.now() });
+  }
+  await flush();
+  expect(types().sort()).toEqual(['video_uploaded:push-new', 'video_uploaded:sweep-new']);
 });
 
 test('a video missing on a relook still uses up that relook', async () => {

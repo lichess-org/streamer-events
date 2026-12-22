@@ -72,6 +72,12 @@ interface Lookup {
 
 const SEEN_CAP = 50_000;
 const SEEN_TRIM = 1_000;
+/**
+ * A video published longer ago than this isn't reported as an upload. YouTube also pushes edits, so an
+ * old video not in `seen` can turn up at any time. Long enough for the sweep to report uploads missed
+ * while the monitor was down for a day or two.
+ */
+export const UPLOAD_MAX_AGE = 48 * 3600_000;
 const DROP_UPCOMING_AFTER = 7 * 24 * 3600_000;
 // the hub verified 90% of subscriptions within 15 min and all within 25 min on a 2,300-channel run
 const VERIFY_TIMEOUT = 30 * 60_000;
@@ -763,7 +769,11 @@ export class YouTubeMonitor {
           this.state.relook[info.videoId] = { firstAt: Date.now(), n: 0 };
           this.store.dirty = true;
         }
-        if (info.state === 'video' && !initial && !known && this.cfg.logUploads) await this.emit('video_uploaded', info, {}, lx);
+        if (info.state === 'video' && !initial && !known) {
+          if (isOldVideo(info))
+            checkLog.debug('ignored old video (edited, not uploaded)', { ...this.chFields(info.channelId), video_id: info.videoId, published_at: info.publishedAt, ...lx });
+          else if (this.cfg.logUploads) await this.emit('video_uploaded', info, {}, lx);
+        }
       }
       return;
     }
@@ -980,6 +990,11 @@ export class YouTubeMonitor {
     this.state.quota = this.api.quota;
     await this.store.save();
   }
+}
+
+/** Published too long ago to be a new upload. Without a publish date, assume it's new. */
+function isOldVideo(info: VideoInfo): boolean {
+  return info.publishedAt !== undefined && Date.now() - Date.parse(info.publishedAt) > UPLOAD_MAX_AGE;
 }
 
 /** How the change was found, and how long the lookup waited after the push, sweep or due time. */
