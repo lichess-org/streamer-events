@@ -12,6 +12,7 @@ export type EventType =
   | 'stream_scheduled'
   | 'stream_rescheduled'
   | 'stream_live'
+  | 'stream_updated'
   | 'stream_ended'
   | 'stream_canceled'
   | 'video_uploaded';
@@ -97,6 +98,7 @@ const messages: Record<EventType, string> = {
   stream_scheduled: 'stream scheduled',
   stream_rescheduled: 'stream rescheduled',
   stream_live: 'stream went live',
+  stream_updated: 'stream updated',
   stream_ended: 'stream ended',
   stream_canceled: 'stream canceled',
   video_uploaded: 'video uploaded',

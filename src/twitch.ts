@@ -8,7 +8,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { TwitchEntry } from './channels.ts';
 import { StateFile } from './state.ts';
 import { countBy, signingSecret } from './util.ts';
-import { TwitchApi, TwitchApiError, type Subscription } from './twitch-api.ts';
+import { TwitchApi, TwitchApiError, type Subscription, type TwitchStream } from './twitch-api.ts';
 import { errFields, rootLog, type Fields } from './log.ts';
 import type { Config } from './config.ts';
 import type { EventExtras, EventSink } from './events.ts';
@@ -409,8 +409,7 @@ export class TwitchMonitor {
       this.updateNames(s.userId, s.login, s.name);
       const prev = this.state.live[s.userId];
       if (prev?.streamId === s.id) {
-        Object.assign(prev, { title: s.title, category: s.category, language: s.language });
-        this.store.dirty = true;
+        await this.updateStream(s.userId, prev, s);
         continue;
       }
       if (prev) {
@@ -446,6 +445,25 @@ export class TwitchMonitor {
 
   // ---------- events ----------
 
+  /** Reports a live stream's new title, category or language. */
+  private async updateStream(userId: string, live: LiveStream, s: TwitchStream) {
+    // its stream_live is still being sent; the next check compares again
+    if (this.announcing.has(userId)) return;
+    // Get Streams can still have the details from before the go-live; only trust it early on if we have none
+    if (live.title && Date.now() - live.detectedAt <= SYNC_GRACE) return;
+    const now = { title: s.title, category: s.category, language: s.language };
+    const changed = (['title', 'category', 'language'] as const).filter(k => (live[k] || undefined) !== (now[k] || undefined));
+    if (!changed.length) return;
+    const previous = { ...live };
+    Object.assign(live, now);
+    this.store.dirty = true;
+    await this.emit('stream_updated', userId, live, {}, {
+      changed,
+      ...Object.fromEntries(changed.map(k => [`previous_${k}`, previous[k]])),
+      detected_via: 'sync',
+    });
+  }
+
   private async endStream(userId: string, cause: string) {
     const announcing = this.announcing.get(userId);
     if (announcing) await announcing.catch(() => {}); // its failure is logged where it runs
@@ -464,7 +482,7 @@ export class TwitchMonitor {
     await this.emit('stream_live', userId, live, { detectionDelay: Number.isFinite(delay) ? delay : undefined }, { detected_via: via });
   }
 
-  private async emit(type: 'stream_live' | 'stream_ended', userId: string, live: LiveStream, extra: EventExtras, logExtra: Fields) {
+  private async emit(type: 'stream_live' | 'stream_updated' | 'stream_ended', userId: string, live: LiveStream, extra: EventExtras, logExtra: Fields) {
     const ch = this.channels.get(userId)!;
     this.counters.events++;
     await this.sink.emit(
