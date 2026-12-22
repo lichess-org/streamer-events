@@ -62,6 +62,7 @@ This looks up every entry in the channel list and prints a report: a summary, co
 
 - `--verbose` also lists every valid channel, with its name and id, plus the handle and video count (YouTube) or login (Twitch).
 - `--json` prints the report as JSON, for scripts. Each problem entry has `problem`, `reason` and `fix`. Combined with `--verbose`, it gives you every channel's id, so you can replace handles with ids.
+- `--csv` prints the problem entries as CSV, one row each, for a spreadsheet: `devenv shell -- validate --csv > report.csv`. The columns are `index`, `lichess`, `platform`, `channel`, `status`, `problem`, `reason`, `fix`, `channel_id`, `channel_name`, `handle`, `login` and `video_count`. Add `--verbose` to include the valid channels. It has no summary, and can't be combined with `--json`.
 
 The exit code is 0 when there are no errors (warnings are allowed), 1 when any entry has an error, and 2 when the check couldn't run, for example because the API key or Twitch credentials are invalid. Validation costs the same YouTube quota as the monitor's first lookup: 1 unit per 50 ids, plus 1 per handle. Twitch lookups take 1 call per 100 channels.
 

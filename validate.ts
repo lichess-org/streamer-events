@@ -2,8 +2,9 @@
 // Checks every entry in the channel list (CHANNELS or channels.json) against the YouTube Data API and the
 // Twitch API, and prints a report.
 //
-// usage: bun validate.ts [--json] [--verbose]   (reads the same env vars as the monitor)
+// usage: bun validate.ts [--json | --csv] [--verbose]   (reads the same env vars as the monitor)
 //   --json     machine-readable report on stdout
+//   --csv      the problem entries as CSV on stdout, one row each
 //   --verbose  also list the valid channels
 //
 // exit code: 0 = no errors (warnings allowed), 1 = some channels have errors, 2 = could not run
@@ -83,6 +84,7 @@ interface Result {
 
 const args = process.argv.slice(2);
 const json = args.includes('--json');
+const csv = args.includes('--csv');
 const verbose = args.includes('--verbose');
 if (!process.env.LOG_LEVEL) setLogLevel('error'); // keep API warnings out of the report
 
@@ -95,6 +97,8 @@ function fatal(msg: string): never {
   else console.error(`${red('error:')} ${msg}`);
   process.exit(2);
 }
+
+if (json && csv) fatal('use either --json or --csv, not both');
 
 // ---------- load ----------
 
@@ -338,6 +342,31 @@ const summary = {
 
 if (json) {
   console.log(JSON.stringify({ ok: summary.errors === 0, summary, results: verbose ? results : results.filter(r => r.problem) }, null, 2));
+  process.exit(summary.errors ? 1 : 0);
+}
+
+if (csv) {
+  const columns: [string, (r: Result) => string | number | undefined][] = [
+    ['index', r => r.index],
+    ['lichess', r => r.lichess],
+    ['platform', r => r.platform],
+    ['channel', r => r.channel],
+    ['status', r => r.status],
+    ['problem', r => r.problem],
+    ['reason', r => r.reason],
+    ['fix', r => r.fix],
+    ['channel_id', r => r.channelId],
+    ['channel_name', r => r.channelName],
+    ['handle', r => r.handle],
+    ['login', r => r.login],
+    ['video_count', r => r.videoCount],
+  ];
+  const field = (v: string | number | undefined) => {
+    const s = String(v ?? '');
+    return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  const rows = verbose ? results : results.filter(r => r.problem);
+  console.log([columns.map(([name]) => name), ...rows.map(r => columns.map(([, get]) => field(get(r))))].map(r => r.join(',')).join('\n'));
   process.exit(summary.errors ? 1 : 0);
 }
 

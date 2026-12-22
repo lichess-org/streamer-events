@@ -21,9 +21,10 @@
     cloudflared tunnel --url http://localhost:''${PORT:-8080} "$@"
   '';
 
+  # on stderr, so `devenv shell -- validate --csv > report.csv` gets only the report
   enterShell = ''
-    echo "bun $(bun --version), $(cloudflared --version | head -1)"
-    echo "run 'tunnel' to expose port ''${PORT:-8080}, then 'monitor' to start watching ('validate' checks the channel list, 'check-keys' the credentials)"
+    echo "bun $(bun --version), $(cloudflared --version | head -1)" >&2
+    echo "run 'tunnel' to expose port ''${PORT:-8080}, then 'monitor' to start watching ('validate' checks the channel list, 'check-keys' the credentials)" >&2
   '';
 
   enterTest = ''
