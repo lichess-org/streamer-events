@@ -39,6 +39,9 @@ export interface Config {
   webhook?: string;
   /** publish each event to these NATS servers (comma-separated nats:// URLs) */
   natsUrl?: string;
+  /** NATS login, both or neither; the client ignores user:password in natsUrl */
+  natsUser?: string;
+  natsPassword?: string;
   /** NATS subjects are `<natsSubject>.<platform>.<type>`, e.g. streamer-events.youtube.stream_live */
   natsSubject: string;
   /** seconds between `stats` log lines; 0 disables */
@@ -86,6 +89,8 @@ export const envVars = {
   STATS_INTERVAL: '60',
   WEBHOOK: '',
   NATS_URL: '',
+  NATS_USER: '',
+  NATS_PASSWORD: '',
   NATS_SUBJECT: 'streamer-events',
 } as const;
 type Var = keyof typeof envVars;
@@ -141,8 +146,11 @@ export async function loadConfig(env: Env = process.env): Promise<Config> {
     statsInterval: int('STATS_INTERVAL'),
     webhook: opt('WEBHOOK'),
     natsUrl: opt('NATS_URL'),
+    natsUser: opt('NATS_USER'),
+    natsPassword: opt('NATS_PASSWORD'),
     natsSubject: str('NATS_SUBJECT'),
   };
+  if (!cfg.natsUser !== !cfg.natsPassword) errors.push('NATS_USER and NATS_PASSWORD must be set together');
   if (errors.length) throw new Error(`invalid environment: ${errors.join('; ')}`);
 
   const inline = env.CHANNELS?.trim();

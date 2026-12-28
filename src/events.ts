@@ -78,6 +78,8 @@ export interface SinkConfig {
   webhook?: string;
   /** publish each event to these NATS servers (comma-separated) */
   natsUrl?: string;
+  natsUser?: string;
+  natsPassword?: string;
   /** NATS subjects are `<natsSubject>.<platform>.<type>` */
   natsSubject: string;
   /** seconds between `stats` log lines; 0 disables */
@@ -110,7 +112,7 @@ export class EventSink {
   private statsTimer?: ReturnType<typeof setInterval>;
 
   constructor(private cfg: SinkConfig) {
-    if (cfg.natsUrl) this.nats = new NatsPublisher(cfg.natsUrl, cfg.natsSubject);
+    if (cfg.natsUrl) this.nats = new NatsPublisher(cfg.natsUrl, cfg.natsSubject, { user: cfg.natsUser, pass: cfg.natsPassword });
     if (cfg.statsInterval > 0) this.statsTimer = setInterval(() => this.logStats(), cfg.statsInterval * 1000);
   }
 
