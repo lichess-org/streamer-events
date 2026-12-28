@@ -3,6 +3,7 @@
 
 import { appendFile } from 'node:fs/promises';
 import { errFields, rootLog, type Fields } from './log.ts';
+import type { Config } from './config.ts';
 import { NatsPublisher } from './nats.ts';
 import type { Gauge } from './metrics.ts';
 
@@ -71,20 +72,10 @@ export type MonitorEvent = YoutubeEvent | TwitchEvent;
 /** Optional top-level fields a monitor adds to some events. */
 export type EventExtras = Pick<BaseEvent, 'actualEnd' | 'detectionDelay' | 'initial'>;
 
-export interface SinkConfig {
-  /** events as JSON lines (camelCase, same shape as the webhook body); "" disables */
-  eventFile: string;
-  /** POST each event as JSON to this URL */
-  webhook?: string;
-  /** publish each event to these NATS servers (comma-separated) */
-  natsUrl?: string;
-  natsUser?: string;
-  natsPassword?: string;
-  /** NATS subjects are `<natsSubject>.<platform>.<type>` */
-  natsSubject: string;
-  /** seconds between `stats` log lines; 0 disables */
-  statsInterval: number;
-}
+export type SinkConfig = Pick<
+  Config,
+  'eventFile' | 'webhook' | 'natsUrl' | 'natsUser' | 'natsPassword' | 'natsSubject' | 'statsInterval'
+>;
 
 const log = rootLog.child({ component: 'events' });
 

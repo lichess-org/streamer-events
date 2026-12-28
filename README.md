@@ -143,7 +143,15 @@ and a Twitch one:
 {"type":"stream_live","platform":"twitch","at":"2026-12-17T18:00:03.456Z","lichess":"example-user","channelId":"123456789","channelName":"Example","title":"…","language":"en","url":"https://www.twitch.tv/example","actualStart":"2026-12-17T18:00:01Z","detectionDelay":2,"twitch":{"login":"example","streamId":"40123456789","category":"Chess"}}
 ```
 
-Each event is logged (see below) and appended to `events.jsonl` (`EVENT_FILE`). When `WEBHOOK` is set, every event is POSTed to that URL. When `NATS_URL` is set, every event is also published to NATS, with the same JSON body, on `streamer-events.<platform>.<type>` (prefix from `NATS_SUBJECT`): subscribe to `streamer-events.*.stream_live` for go-lives only. It's core NATS, so only subscribers connected at the time get it. If the server needs a login, set `NATS_USER` and `NATS_PASSWORD`, not `user:password@` in `NATS_URL`, which the client ignores and which would be logged. With a `tls://` URL it only connects over TLS, to a server whose cert is for that host name; with `nats://` it uses TLS if the server offers it. The monitor keeps retrying when the login is refused. It doesn't wait for NATS at startup: events from before the first connection, or during a reconnect, are buffered and sent once it's up. A `stream_live` event includes `actualStart`, which is the platform's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true`.
+Each event is logged (see below) and appended to `events.jsonl` (`EVENT_FILE`). When `WEBHOOK` is set, every event is POSTed to that URL. When `NATS_URL` is set, every event is also [published to NATS](#nats). A `stream_live` event includes `actualStart`, which is the platform's own start time, and `detectionDelay`, the number of seconds between that start and the moment this monitor saw it. Streams that were already live or scheduled the first time a channel is seen are marked `"initial": true`.
+
+## NATS
+
+With `NATS_URL` set, every event is published with the same JSON body on `streamer-events.<platform>.<type>` (prefix from `NATS_SUBJECT`): subscribe to `streamer-events.*.stream_live` for go-lives only. It's core NATS, so only subscribers connected at the time get it.
+
+- **Login:** set `NATS_USER` and `NATS_PASSWORD`, not `user:password@` in `NATS_URL`, which the client ignores and which would be logged.
+- **TLS:** a `tls://` URL only connects over TLS, to a server whose cert is for that host name. With `nats://`, it uses TLS if the server offers it.
+- **Outages:** the monitor doesn't wait for NATS at startup, and keeps retrying, also when the login is refused. Events from before the first connection, or during a reconnect, are buffered and sent once it's up.
 
 ## YouTube quota
 

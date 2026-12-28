@@ -88,6 +88,6 @@ test('NATS_USER and NATS_PASSWORD go together', async () => {
   const base = { CHANNELS: '[]' };
   expect(await loadConfig({ ...base, NATS_USER: 'me', NATS_PASSWORD: 'pw' })).toMatchObject({ natsUser: 'me', natsPassword: 'pw' });
   expect((await loadConfig(base)).natsUser).toBeUndefined();
-  expect(loadConfig({ ...base, NATS_USER: 'me' })).rejects.toThrow('must be set together');
-  expect(loadConfig({ ...base, NATS_PASSWORD: 'pw' })).rejects.toThrow('must be set together');
+  await expect(loadConfig({ ...base, NATS_USER: 'me' })).rejects.toThrow('must be set together');
+  await expect(loadConfig({ ...base, NATS_PASSWORD: 'pw' })).rejects.toThrow('must be set together');
 });
