@@ -32,6 +32,8 @@ export class NatsPublisher {
       servers: url.split(',').map(s => s.trim()),
       name: 'streamer-events',
       ...(login.user ? login : {}),
+      // The client ignores the scheme and takes TLS only if the server offers it, so tls:// has to insist.
+      ...(url.includes('tls://') ? { tls: {} } : {}),
       waitOnFirstConnect: ({ server, error }) => {
         this.logError('could not connect yet; retrying', error, { server });
         return true;

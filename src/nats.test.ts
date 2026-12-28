@@ -21,6 +21,7 @@ afterEach(async () => {
 /** Just enough of a NATS server to log in to. It refuses the first `refusals` logins. */
 function fakeServer(refusals = 0) {
   const logins: any[] = [];
+  const dials = { count: 0 };
   const published: string[] = [];
   const onLine = (s: Socket<undefined>, line: string) => {
     if (line.startsWith('CONNECT ')) {
@@ -36,11 +37,11 @@ function fakeServer(refusals = 0) {
     hostname: '127.0.0.1',
     port: 0,
     socket: {
-      open: s => void s.write('INFO {"server_id":"T","version":"2.15.3","proto":1,"max_payload":1048576,"auth_required":true}\r\n'),
+      open: s => void (dials.count++, s.write('INFO {"server_id":"T","version":"2.15.3","proto":1,"max_payload":1048576,"auth_required":true}\r\n')),
       data: (s, d) => d.toString().split('\r\n').forEach(line => onLine(s, line)),
     },
   });
-  return { url: `nats://127.0.0.1:${server.port}`, logins, published };
+  return { url: `nats://127.0.0.1:${server.port}`, logins, published, dials };
 }
 
 async function until(ok: () => boolean) {
@@ -73,6 +74,14 @@ test('keeps retrying a refused login, then publishes what waited', async () => {
   await until(() => nats.published.length > 0);
   expect(nats.logins).toHaveLength(4);
   expect(nats.published).toEqual(['x.youtube.stream_live']);
+}, 10_000);
+
+test('tls:// never logs in to a server without TLS, and keeps retrying', async () => {
+  const nats = fakeServer();
+  publisher = new NatsPublisher(nats.url.replace('nats://', 'tls://'), 'x', { user: 'me', pass: 'pw' });
+  await until(() => nats.dials.count > 1);
+  expect(nats.logins).toHaveLength(0);
+  expect(publisher.connected).toBe(false);
 }, 10_000);
 
 test('NATS_USER and NATS_PASSWORD go together', async () => {
