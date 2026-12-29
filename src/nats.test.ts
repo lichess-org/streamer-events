@@ -19,10 +19,11 @@ afterEach(async () => {
 });
 
 /** Just enough of a NATS server to log in to. It refuses the first `refusals` logins. */
-function fakeServer(refusals = 0) {
+function fakeServer(refusals = 0, info = {}) {
   const logins: any[] = [];
   const dials = { count: 0 };
   const published: string[] = [];
+  const received: string[] = [];
   const onLine = (s: Socket<undefined>, line: string) => {
     if (line.startsWith('CONNECT ')) {
       logins.push(JSON.parse(line.slice(8)));
@@ -37,11 +38,14 @@ function fakeServer(refusals = 0) {
     hostname: '127.0.0.1',
     port: 0,
     socket: {
-      open: s => void (dials.count++, s.write('INFO {"server_id":"T","version":"2.15.3","proto":1,"max_payload":1048576,"auth_required":true}\r\n')),
-      data: (s, d) => d.toString().split('\r\n').forEach(line => onLine(s, line)),
+      open: s => void (dials.count++, s.write(`INFO ${JSON.stringify({ server_id: 'T', version: '2.15.3', proto: 1, max_payload: 1048576, auth_required: true, ...info })}\r\n`)),
+      data: (s, d) => {
+        received.push(d.toString('latin1'));
+        d.toString().split('\r\n').forEach(line => onLine(s, line));
+      },
     },
   });
-  return { url: `nats://127.0.0.1:${server.port}`, logins, published, dials };
+  return { url: `nats://127.0.0.1:${server.port}`, logins, published, received, dials };
 }
 
 async function until(ok: () => boolean) {
@@ -83,6 +87,16 @@ test('tls:// never logs in to a server without TLS, and keeps retrying', async (
   expect(nats.logins).toHaveLength(0);
   expect(publisher.connected).toBe(false);
 }, 10_000);
+
+test('asks for the cert of NATS_TLS_SERVERNAME, not of the host it dials', async () => {
+  const nats = fakeServer(0, { tls_required: true });
+  const url = nats.url.replace('nats://127.0.0.1', 'tls://localhost');
+  publisher = new NatsPublisher(url, 'x', { user: 'me', pass: 'pw' }, 'nats.example.org');
+  await until(() => nats.received.length > 0);
+  expect(nats.received[0]).toContain('nats.example.org'); // the TLS hello has the name in the clear
+  expect(nats.received[0]).not.toContain('localhost');
+  expect(nats.logins).toHaveLength(0);
+});
 
 test('NATS_USER and NATS_PASSWORD go together', async () => {
   const base = { CHANNELS: '[]' };

@@ -74,7 +74,7 @@ export type EventExtras = Pick<BaseEvent, 'actualEnd' | 'detectionDelay' | 'init
 
 export type SinkConfig = Pick<
   Config,
-  'eventFile' | 'webhook' | 'natsUrl' | 'natsUser' | 'natsPassword' | 'natsSubject' | 'statsInterval'
+  'eventFile' | 'webhook' | 'natsUrl' | 'natsUser' | 'natsPassword' | 'natsTlsServername' | 'natsSubject' | 'statsInterval'
 >;
 
 const log = rootLog.child({ component: 'events' });
@@ -103,7 +103,10 @@ export class EventSink {
   private statsTimer?: ReturnType<typeof setInterval>;
 
   constructor(private cfg: SinkConfig) {
-    if (cfg.natsUrl) this.nats = new NatsPublisher(cfg.natsUrl, cfg.natsSubject, { user: cfg.natsUser, pass: cfg.natsPassword });
+    if (cfg.natsUrl) {
+      const login = { user: cfg.natsUser, pass: cfg.natsPassword };
+      this.nats = new NatsPublisher(cfg.natsUrl, cfg.natsSubject, login, cfg.natsTlsServername);
+    }
     if (cfg.statsInterval > 0) this.statsTimer = setInterval(() => this.logStats(), cfg.statsInterval * 1000);
   }
 

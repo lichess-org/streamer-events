@@ -150,7 +150,7 @@ Each event is logged (see below) and appended to `events.jsonl` (`EVENT_FILE`). 
 With `NATS_URL` set, every event is published with the same JSON body on `streamer-events.<platform>.<type>` (prefix from `NATS_SUBJECT`): subscribe to `streamer-events.*.stream_live` for go-lives only. It's core NATS, so only subscribers connected at the time get it.
 
 - **Login:** set `NATS_USER` and `NATS_PASSWORD`, not `user:password@` in `NATS_URL`, which the client ignores and which would be logged.
-- **TLS:** a `tls://` URL only connects over TLS, to a server whose cert is for that host name. With `nats://`, it uses TLS if the server offers it.
+- **TLS:** a `tls://` URL only connects over TLS, to a server whose cert is for that host name. With `nats://`, it uses TLS if the server offers it. To connect by another name than the cert's, such as a cluster-internal one, set `NATS_TLS_SERVERNAME` to the cert's name; that requires TLS too.
 - **Outages:** the monitor doesn't wait for NATS at startup, and keeps retrying, also when the login is refused. Events from before the first connection, or during a reconnect, are buffered and sent once it's up.
 
 ## YouTube quota

@@ -1,7 +1,7 @@
 // Publishes events to NATS (core, fire-and-forget) on `<prefix>.<platform>.<type>`,
 // e.g. streamer-events.youtube.stream_live. The payload is the event as JSON, the same shape as the webhook body.
 
-import { connect, type NatsConnection } from '@nats-io/transport-node';
+import { connect, type NatsConnection, type TlsOptions } from '@nats-io/transport-node';
 import { errFields, rootLog } from './log.ts';
 import type { MonitorEvent } from './events.ts';
 
@@ -25,6 +25,7 @@ export class NatsPublisher {
     private url: string,
     private prefix: string,
     login: { user?: string; pass?: string } = {},
+    tlsServername?: string,
   ) {
     // Doesn't hold up startup: keeps trying in the background until the server answers, then reconnects forever.
     // While disconnected, the client buffers publishes (8 MiB) and sends them on reconnect.
@@ -33,7 +34,8 @@ export class NatsPublisher {
       name: 'streamer-events',
       ...(login.user ? login : {}),
       // The client ignores the scheme and takes TLS only if the server offers it, so tls:// has to insist.
-      ...(url.includes('tls://') ? { tls: {} } : {}),
+      // servername isn't in the client's types, but it passes it on to node:tls, over the host in the URL.
+      ...(tlsServername ? { tls: { servername: tlsServername } as TlsOptions } : url.includes('tls://') ? { tls: {} } : {}),
       waitOnFirstConnect: ({ server, error }) => {
         this.logError('could not connect yet; retrying', error, { server });
         return true;

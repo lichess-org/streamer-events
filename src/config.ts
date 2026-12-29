@@ -42,6 +42,8 @@ export interface Config {
   /** NATS login, both or neither; the client ignores user:password in natsUrl */
   natsUser?: string;
   natsPassword?: string;
+  /** name to check the NATS servers' cert for, instead of the host in natsUrl */
+  natsTlsServername?: string;
   /** NATS subjects are `<natsSubject>.<platform>.<type>`, e.g. streamer-events.youtube.stream_live */
   natsSubject: string;
   /** seconds between `stats` log lines; 0 disables */
@@ -91,6 +93,7 @@ export const envVars = {
   NATS_URL: '',
   NATS_USER: '',
   NATS_PASSWORD: '',
+  NATS_TLS_SERVERNAME: '',
   NATS_SUBJECT: 'streamer-events',
 } as const;
 type Var = keyof typeof envVars;
@@ -148,6 +151,7 @@ export async function loadConfig(env: Env = process.env): Promise<Config> {
     natsUrl: opt('NATS_URL'),
     natsUser: opt('NATS_USER'),
     natsPassword: opt('NATS_PASSWORD'),
+    natsTlsServername: opt('NATS_TLS_SERVERNAME'),
     natsSubject: str('NATS_SUBJECT'),
   };
   if (!cfg.natsUser !== !cfg.natsPassword) errors.push('NATS_USER and NATS_PASSWORD must be set together');
