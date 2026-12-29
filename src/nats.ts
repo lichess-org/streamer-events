@@ -1,11 +1,13 @@
 // Publishes events to NATS (core, fire-and-forget) on `<prefix>.<platform>.<type>`,
 // e.g. streamer-events.youtube.stream_live. The payload is the event as JSON, the same shape as the webhook body.
 
-import { connect, type NatsConnection } from '@nats-io/transport-node';
+import { connect, type NatsConnection, type TlsOptions } from '@nats-io/transport-node';
 import { errFields, rootLog } from './log.ts';
 import type { MonitorEvent } from './events.ts';
 
 const log = rootLog.child({ component: 'nats' });
+/** ms before the same connection error is logged again; the client retries every 2 s */
+const REPEAT_ERROR = 60_000;
 
 export class NatsPublisher {
   private nc?: NatsConnection;
@@ -17,18 +19,31 @@ export class NatsPublisher {
   private counts = { published: 0, failed: 0 };
   /** connected right now (false while reconnecting) */
   connected = false;
+  private lastError = { text: '', at: 0 };
 
   constructor(
     private url: string,
     private prefix: string,
+    login: { user?: string; pass?: string } = {},
+    tlsServername?: string,
   ) {
     // Doesn't hold up startup: keeps trying in the background until the server answers, then reconnects forever.
     // While disconnected, the client buffers publishes (8 MiB) and sends them on reconnect.
     this.ready = connect({
       servers: url.split(',').map(s => s.trim()),
       name: 'streamer-events',
-      waitOnFirstConnect: true,
+      ...(login.user ? login : {}),
+      // The client ignores the scheme and takes TLS only if the server offers it, so tls:// has to insist.
+      // servername isn't in the client's types, but it passes it on to node:tls, over the host in the URL.
+      ...(tlsServername ? { tls: { servername: tlsServername } as TlsOptions } : url.includes('tls://') ? { tls: {} } : {}),
+      waitOnFirstConnect: ({ server, error }) => {
+        this.logError('could not connect yet; retrying', error, { server });
+        return true;
+      },
       maxReconnectAttempts: -1,
+      // Without it, the client gives up for good when its login is refused twice in a row, such as while the
+      // password is being changed on the server.
+      ignoreAuthErrorAbort: true,
     }).then(
       nc => {
         this.nc = nc;
@@ -92,6 +107,13 @@ export class NatsPublisher {
     return c;
   }
 
+  private logError(msg: string, e: Error, fields: Record<string, unknown> = {}) {
+    const text = `${msg} ${e}`;
+    if (text === this.lastError.text && Date.now() - this.lastError.at < REPEAT_ERROR) return;
+    this.lastError = { text, at: Date.now() };
+    log.warn(msg, { ...fields, ...errFields(e) });
+  }
+
   private async watch(nc: NatsConnection) {
     for await (const s of nc.status()) {
       if (s.type === 'disconnect') {
@@ -101,7 +123,7 @@ export class NatsPublisher {
         this.connected = true;
         log.info('reconnected', { server: s.server });
       }
-      else if (s.type === 'error') log.warn('server error', { error: String(s.error) });
+      else if (s.type === 'error') this.logError('server error', s.error);
     }
   }
 }
